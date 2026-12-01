@@ -26,13 +26,14 @@
 > until UI-2 (the six `tests/services/` suites that ran on `IndexedDbStore`; UI-2 rebuilt them as
 > `tests/live/*` against the real server). The release gate is now **all three suites + their `tsc`**
 > — `@cafe/shared`, `@cafe/server` and `@cafe/web` — though CI's `web` job stays `continue-on-error`
-> until UI-8. Green is not "works": error and offline states are on screen as of UI-4 and the card and
-> the counter refresh live as of UI-5, but nobody has driven the SPA against the real server through a
-> browser (UI-6).
+> until UI-8. Green is not "works": error and offline states are on screen as of UI-4, the card and
+> the counter refresh live as of UI-5, and as of UI-6 a Puppeteer suite drives the SPA in a real
+> browser against the running Compose bundle (15 specs, green) — but nobody has tried it on an iPhone,
+> and the SPA's Compose service and CI job are not gates yet (UI-8).
 >
 > **▶ Active initiative — the UI pass.** The backend is **complete**;
 > [`UI-PLAN.md`](UI-PLAN.md) is the live plan and [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md)
-> its specification. **UI-0 through UI-5 are done (UI-5, liveness: 2026-12-01); UI-6 — environment, serving, e2e — is next.** **Every blocking decision
+> its specification. **UI-0 through UI-6 are done (UI-6, environment + e2e on the bundle: 2026-12-01); UI-7 — camera permission + home-screen install — is next.** **Every blocking decision
 > was answered on 2026-10-03** — notably that the staff device is a shared till and **the PIN and the
 > idle lock are removed**. The server + port half, **UI-1b, landed 2026-10-04** (branch tagged
 > `backend-v1`; [`SCOPE-DECISIONS.md`](SCOPE-DECISIONS.md) §6.3–§6.7), and the **SPA half landed in
@@ -70,7 +71,41 @@
 > **"Staff integrity & observability acceptance (E9)"** table below and phase-by-phase record in
 > [`INTEGRITY-PLAN.md`](INTEGRITY-PLAN.md).
 
-**Last updated:** 2026-12-01 (**UI pass — UI-5: liveness, the SSE subscriber**
+**Last updated:** 2026-12-01 (**UI pass — UI-6: environment, serving, e2e**
+(branch `claude/backend-implementation-2kqb08`)). **Verification (2026-12-01, Node 22):** full gate
+unchanged — `@cafe/shared` 85, `@cafe/server` 439, `@cafe/web` **54 files / 526 tests** (46 `ui` / 451
++ 8 `live` / 75), 0 TypeScript errors in all three, the bundle builds (now at base `/`) — and **`npm run
+e2e -w @cafe/web`: 15 specs in 5 files, green against the running Compose bundle** (rebuilt from this
+branch: `docker compose --profile web up -d --build --wait`).
+**Environment (register X5, Done).** `vite.config.ts` defaults the base to `/` (`VITE_BASE` overrides);
+`packages/web/.env.example` rewritten around `VITE_API_BASE`, `VITE_BASE`, `VITE_GOOGLE_PLACE_ID` (+ the
+dev-only `VITE_DEV_API_TARGET`) and states that nothing in it is secret; `vite-env.d.ts` drops the dead
+adapter flags; the web `Dockerfile` loses its "does not build yet" note and `ENV VITE_BASE=/`.
+**The e2e suite** drives a running bundle through nginx (`E2E_URL`, default `http://localhost:8080/`).
+`e2e/globalSetup.ts` starts nothing; it checks the SPA shell, `/api/readyz` and that the admin
+(`E2E_ADMIN_*`, else `BOOTSTRAP_ADMIN_*` from the root `.env`) signs in, and **fails, never skips**.
+Fixtures go through the API (`createServices`); `cleanUp()` deletes every card and staff account a file
+made (verified: none left behind). Specs: `welcome` 3, `card` 4 (register; QR + menu; the phone
+remembers its card; delete behind the hold), `staff` 3, **`live` 2 (two browser contexts: a code typed at
+the till, Commit now, and the phone's second cup lights up with no reload; an admin's deletion reaches
+the open card)**, `regression` 3. The PIN helper is gone.
+**Found by the first browser run.** (1) **nginx forwarded `Host` without its port** (`$host`), and the
+server's same-origin check compares `Host` with `Origin` — so on `:8080` **every browser write was `403
+forbidden_origin`**; now `$http_host`, proven both ways (a direct request with the old header is refused;
+with `$host` restored the six writing specs fail). New register row **X9**; `ops/README.md` says a
+front proxy must pass `Host` through too. (2) **`vitest.projects.ts` was auto-detected by Vitest 2.1**
+(`vitest.workspace.*` and `vitest.projects.*` both count), so the e2e config silently ran the unit
+workspace — renamed **`vitest.suites.ts`**. (3) CSS uppercases labels and `innerText` follows, so the
+text waiters are case-insensitive.
+**Devbox note.** The Colima VM had crashed (Virtualization.framework state `error`, Docker hung); it was
+restarted with its saved config (2 CPU / 2 GB / 12 GB disk) and the images rebuilt from this branch —
+the server image was from 2026-10-04.
+**Known gaps this leaves (UI-7 and later):** the e2e is not in CI (UI-8 adds the `web` image to the
+`bundle` job); Safari is not driven (Puppeteer is Chrome; `Secure` cookies on `http://localhost` are a
+Chrome/Firefox allowance); recovery by mail and the admin screens have no e2e spec; `AccountSheet` still
+uses `window.prompt` / `window.confirm`; the `card` (re-issue) path is reachable only from the API.
+
+**Prior:** 2026-12-01 (**UI pass — UI-5: liveness, the SSE subscriber**
 (branch `claude/backend-implementation-2kqb08`)). **Verification (2026-12-01, Node 22, full gate):**
 `@cafe/shared` **7 files / 85 tests** and `@cafe/server` **439** (both unchanged, green); `@cafe/web`
 **54 files / 526 tests** = **46 `ui` files / 451 tests + 8 `live` files / 75 tests** (was 51 / 472 =
@@ -242,7 +277,7 @@ harness can inject a cookie-jar `fetch`.
 `DataStore` to `TrustedStore`; `server/src/detection.ts` takes a `TrustedStore`; `ApiStore`'s two
 rejecting stubs are gone; `tests/adapters/ApiStore.test.ts` asserts `ApiStore` has none of
 `TrustedStore`'s methods. Server suite stayed at 439.
-**Test harness (P6 — no fake store).** `packages/web/vitest.projects.ts` (a Vitest workspace, wired
+**Test harness (P6 — no fake store).** `packages/web/vitest.suites.ts` (a Vitest workspace, wired
 through `vite.config.ts` `test.workspace` so the e2e config is unaffected): project **`ui`** (jsdom,
 everything except `tests/live/**`) and project **`live`** (node, one fork).
 `tests/live/globalSetup.ts` **fails, never skips**, without a database (verified: exit 1 with a
@@ -922,7 +957,7 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
 - **`@cafe/web` compiles and its suite is green (UI-2, 2026-10-04)** — it was red on purpose from
   Phase 6 until then (9 of 47 test files not loading and 39 `tsc` errors before UI-0; 6 of 44 and 15
   before UI-2). Now (after UI-5): **0 `tsc` errors, 54 test files, 526 tests, all loading and passing**,
-  and `npm run build -w @cafe/web` produces a bundle. Two Vitest projects (`packages/web/vitest.projects.ts`):
+  and `npm run build -w @cafe/web` produces a bundle. Two Vitest projects (`packages/web/vitest.suites.ts`):
   **`ui`** — 46 jsdom files, 451 tests, no server needed (`npx vitest --project ui`) — and **`live`** — 8 node
   files, 75 tests, run against the real server and a test Postgres (`tests/live/`). **`npm test -w
   @cafe/web` therefore needs Postgres, fails rather than skips without one, and needs Node 22.**
@@ -935,12 +970,11 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
   `web` job is still `continue-on-error` until UI-8.
 - **Dev seed:** `npm run seed:dev -w @cafe/web` creates a `barista` staff account and three cards
   against a running backend (see "Last updated" for the variables).
-- **Puppeteer e2e suite** (`packages/web/e2e/`, run with `npm run e2e`) drives the built app in
-  headless Chrome: welcome, register→card, staff sign-in, and the reference bug-list regressions. It
-  still builds against the deleted GitHub Pages target and **does not run** — UI-6 repoints it at
-  the Compose bundle's nginx. UI-0 deleted `prototype.e2e.ts` with the panel it drove. A PIN-keypad
-  helper in `e2e/support.ts` (and a mention in `e2e/README.md`) is dead since UI-2 removed `PinPad`;
-  UI-6 deletes it.
+- **Puppeteer e2e suite** (`packages/web/e2e/`, `npm run e2e -w @cafe/web`) drives a **running Compose
+  bundle** in headless Chrome (UI-6): welcome, register → card → remembered → deleted, staff sign-in,
+  two devices (a stamp landing on an open card; an admin's deletion reaching it), and the reference
+  bug-list regressions — 15 specs, green. Needs `docker compose --profile web up -d --build --wait`
+  first; fails, never skips, without it. Not in CI until UI-8.
 - CI: `.github/workflows/ci.yml` (Phase 9) — four jobs. `contract` (`@cafe/shared`), `server`
   (the release gate against a Postgres service container, plus a check that the suite still
   **refuses** to run without one), `bundle` (Compose up from an empty volume → `ops/smoke.sh` →
@@ -991,7 +1025,7 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
 | Domain unit-tested; file tree matches SPEC §12 | ✅ (new UI layout diverges from SPEC §12 — see divergences g, k) | `packages/shared/tests/`, `packages/web/tests/`, domain + services match |
 | Adapters/services tested (regression cover) | ✅ — services and `ApiStore` run **against the real server and a test Postgres** (the `live` Vitest project; no fake store, P6), adapters' request/route mapping against a `fetch` double | `packages/web/tests/live/*` (75 tests, incl. the change feed on `GET /events`), `packages/web/tests/adapters/*`, `packages/web/tests/qr/*`, `packages/shared/tests/alerts.test.ts` |
 | Co-located component/screen tests (Vitest, jsdom) | ✅ | `packages/web/src/ui/components/**/*.test.tsx`, `packages/web/src/ui/screens/**/*.test.tsx` — included via `vite.config.ts` `test.include` |
-| Browser-level end-to-end smoke | ⚠️ **not running** — the suite still builds against the deleted Pages target; UI-6 repoints it at the Compose bundle | `packages/web/e2e/*.e2e.ts` (Puppeteer, headless Chrome) via `npm run e2e` — welcome/card/staff/regression (`prototype.e2e.ts` deleted in UI-0 with the panel it drove) |
+| Browser-level end-to-end smoke | ✅ **runs against the Compose bundle** (UI-6) — 15 specs green, including two devices: a stamp landing on an open card, and an admin's deletion reaching it; not yet in CI (UI-8) | `packages/web/e2e/*.e2e.ts` (Puppeteer, headless Chrome) via `npm run e2e` — welcome/card/staff/regression (`prototype.e2e.ts` deleted in UI-0 with the panel it drove) |
 | **B1** Device persistence — remember/forget exactly one card; no auto-save on view; registration toggle | ✅ | `ui/screens/customer/Card/Card.tsx`, `ui/screens/customer/Register/Register.tsx` |
 | **B2** Card QR encodes card-page URL; `tokenFromCardScan()` extracts token; bare tokens still accepted | ✅ | `qr/encode.ts` (`cardPayload`, `tokenFromCardScan`), `ui/screens/staff/Scan/Scan.tsx` |
 | **B3** Recovery-tier disclosure at signup | ✅ | `ui/screens/customer/Register/Register.tsx` |
@@ -1257,7 +1291,7 @@ Three separate suites since Phase 10 split the repo into packages — there is n
 rewritten `validation.test.ts`; green, independent of the SPA).
 `npm test -w @cafe/web` runs **526 tests in 54 files, none failing to load** (UI-5, 2026-12-01; it was
 472 in 51 after UI-4, 360 in 47 after UI-3, 310 in 44 after UI-2, 257 passing in 40 of 46 loading files before UI-2, 180 in 38 of 44 before UI-1,
-and 189 in 38 of 47 before UI-0) as two Vitest projects defined in `packages/web/vitest.projects.ts`:
+and 189 in 38 of 47 before UI-0) as two Vitest projects defined in `packages/web/vitest.suites.ts`:
 **`ui`** — 46 jsdom files / 451 tests (UI-4 added `tests/ui/common/failure.test.tsx` and the failure-state cases; UI-5 `tests/adapters/ChangeFeed.test.ts`, `tests/ui/common/useChanges.test.tsx` and the liveness cases), including the co-located `packages/web/src/ui/**/*.test.tsx` —
 and **`live`** — 8 node files in `packages/web/tests/live/`, 75 tests (UI-5 added `ChangeFeed.test.ts`, which streams `GET /events` through `tests/live/eventSource.ts`), run against the real server and a test Postgres. The
 `live` project **needs a database and fails, never skips, without one**; its `pretest` rebuilds the
@@ -1371,10 +1405,11 @@ each race held open by a third connection so the overlap is a fact, not a schedu
 (argon2id, hashed recovery codes), the refused `redeemReward`, and the integrity the browser could
 not enforce.
 
-**End-to-end layer:** `packages/web/e2e/` (Puppeteer, headless Chrome, `npm run e2e`) drives the
-built app — runs against `npm run preview`. Not part of `npm test`; run manually
-or in CI as a separate step. Catches regressions at the rendered-DOM level that
-unit tests cannot.
+**End-to-end layer:** `packages/web/e2e/` (Puppeteer, headless Chrome, `npm run e2e -w @cafe/web`)
+drives the **running Compose bundle** through nginx (UI-6) — not `vite preview`, so the cookies, the
+same-origin check and the SSE proxy are the deployed ones. Not part of `npm test`; fails, never skips,
+without a bundle. Catches what no unit or `live` test can: its first run found that nginx's port-less
+`Host` refused every browser write on `:8080` (register X9).
 
 ## Conventions worth knowing before editing
 
@@ -1467,9 +1502,10 @@ unit tests cannot.
   the server (UI-1b) and the SPA (UI-2) — both are now a plain confirmation with no credential
   (`ConfirmSheet`; `ProgramEdit`'s Save). Per-row staff mutations are still un-gated, and "set PIN"
   no longer exists.
-- **Known SPA gaps after UI-5 (UI-6 onward):** "Reset password" still uses `window.prompt` and
+- **Known SPA gaps after UI-6 (UI-7 onward):** "Reset password" still uses `window.prompt` and
   admin Delete `window.confirm`; a device with a live cookie but nothing persisted is not adopted at
-  boot; the `card` (re-issue) path is reachable only from the API; `e2e/` does not run (UI-6).
+  boot; the `card` (re-issue) path is reachable only from the API; the e2e suite is not in CI (UI-8)
+  and drives only Chrome. *(Closed by UI-6: the e2e runs, against the Compose bundle.)*
   *(Closed by UI-5: live refresh on `Card` and `Panel` over `GET /events` (X6), background re-reads
   that stay silent (X2) — and `Card`'s refresh-failure banner, retired rather than triggered. Closed by UI-4: error and offline states on screen — S3 and X2's
   local halves — and the rate-limit countdowns, including the recovery one; per-screen error mapping is

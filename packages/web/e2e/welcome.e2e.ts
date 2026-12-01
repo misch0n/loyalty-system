@@ -10,14 +10,14 @@ afterAll(async () => {
   await browser?.close();
 });
 
-describe('Welcome (unrecognized visitor)', () => {
+describe('Welcome (a phone the server does not recognise)', () => {
   it('a fresh device resolves to the forest hero with Find us below the fold', async () => {
     const { page, close } = await freshSession(browser);
     try {
       await gotoApp(page);
       await waitForText(page, /Every coffee counts/);
+      // `GET /me` answered "no card" — not an error, so welcome, not a retry screen.
       expect(page.url()).toMatch(/#\/welcome/);
-      // forest hero + the cup+sunburst lockup wordmark
       expect(await page.$('.bg-forest .lockup .word')).not.toBeNull();
       const t = await bodyText(page);
       expect(t).toMatch(/The tenth is ours to give/);

@@ -17,14 +17,13 @@ Operational notes for the Docker Compose deployment. Architecture is in
 | `mailpit` | dev override only: catches every outbound mail | `127.0.0.1:8025` |
 | `backup` / `restore` | profile-gated jobs, not long-running services | no |
 
-**`web` does not build yet, and that is deliberate.** Phase 6 retired the
-IndexedDB prototype and left the screens that used it standing, so the SPA does
-not compile; the maintainer chose that ordering on 2026-09-16
-(`SCOPE-DECISIONS.md` §6). Until the UI pass lands, `docker compose up` brings up
-the database and the API, and the API is published on loopback so it can be
-probed and used. The image, the nginx config and the proxy rules are written and
-reviewed — removing `profiles: ['web']` from `compose.yml` is the whole of what
-the UI pass has to change here.
+**`web` builds and works, but is still behind a profile.** It was put there
+because Phase 6 left the SPA unable to compile; it has compiled since UI-2, and
+since UI-6 the Puppeteer e2e suite drives it through this bundle
+(`docker compose --profile web up -d --build --wait`, then
+`npm run e2e -w @cafe/web`). Plain `docker compose up` still brings up only the
+database and the API, published on loopback so it can be probed. Removing
+`profiles: ['web']` from `compose.yml` is UI-8's (register X8).
 
 ---
 
@@ -54,7 +53,10 @@ not work over HTTP in production — by design (`env.ts` refuses
 `COOKIE_SECURE=false` under `NODE_ENV=production`). Put Cloudflare or a
 host-level reverse proxy in front of `web`. The API runs with `trustProxy`, and
 nginx forwards `X-Forwarded-For` / `X-Forwarded-Proto`, so client addresses in
-the logs and the rate-limit buckets are the real ones.
+the logs and the rate-limit buckets are the real ones. It forwards the browser's
+`Host` **with its port** (`$http_host`): the same-origin check compares it with
+`Origin`, and on any port but 443 a port-less `Host` refused every write from a
+browser (fixed in UI-6). A front proxy must pass `Host` through unchanged too.
 
 ---
 

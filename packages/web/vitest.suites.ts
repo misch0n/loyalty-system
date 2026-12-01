@@ -12,7 +12,10 @@ import { defineWorkspace } from 'vitest/config';
  *     the program config, "sign out all devices" — is global. It fails, never
  *     skips, without a database (`tests/live/globalSetup.ts`).
  *
- * Named so Vitest does not auto-detect it: `vite.config.ts` points at it, and
+ * Named so Vitest does not auto-detect it — Vitest 2.1 treats any
+ * `vitest.workspace.*` **or `vitest.projects.*`** beside a config as that
+ * config's workspace, which is how this file, under its old name, took over the
+ * e2e config's run (found in UI-6). `vite.config.ts` points at it explicitly, and
  * the e2e config (`vitest.e2e.config.ts`, same directory) stays a single project.
  */
 export default defineWorkspace([

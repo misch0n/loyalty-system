@@ -15,7 +15,7 @@ concrete subagent definitions live in `.claude/agents/`.
 >
 > **The live initiative is [`docs/UI-PLAN.md`](docs/UI-PLAN.md)** — the phases making `@cafe/web`
 > compile against the API, specified by [`docs/UI-RECONCILIATION.md`](docs/UI-RECONCILIATION.md)
-> (35 rows of backend-vs-UI conflict). **The maintainer answered the open decisions on 2026-10-03**
+> (37 rows of backend-vs-UI conflict). **The maintainer answered the open decisions on 2026-10-03**
 > — S1, X2, P6, P7, X5, X7 are all Settled and a new row, A7, was added — so nothing blocks the
 > plan; a fresh session picks up the first unchecked box in UI-PLAN §2. The headline decision: the
 > staff device is a **shared till**, so **the PIN and the idle lock are removed** — the **server
@@ -24,15 +24,16 @@ concrete subagent definitions live in `.claude/agents/`.
 > devices". The branch is **tagged `backend-v1`** (tagged, not merged — SCOPE-DECISIONS §6.6). The
 > **SPA half is done too (UI-2, 2026-10-04)**, **UI-3 (the screens whose behaviour the backend
 > changed) is done, 2026-10-04**, **UI-4 (error and offline states on screen) is done,
-> 2026-10-04**, and **UI-5 (liveness: the SSE subscriber) is done, 2026-12-01 — UI-6 (environment,
-> serving, e2e) is next**.
+> 2026-10-04**, **UI-5 (liveness: the SSE subscriber) is done, 2026-12-01**, and **UI-6
+> (environment, serving, e2e) is done, 2026-12-01 — UI-7 (camera permission + home-screen install)
+> is next**.
 >
 > **`@cafe/web` is no longer red (UI-2, 2026-10-04):** 0 TypeScript errors, all 54 test files load
 > and pass (**526 tests = 46 `ui` files / 451 + 8 `live` files / 75**, after UI-5), and
 > `npm run build -w @cafe/web` produces a bundle — the first since Phase 6. `@cafe/shared` is
 > 85 tests, `@cafe/server` 439. Services were reshaped to the routes (none writes
 > audit or sends mail; the routes do both). The gate is now **all three suites + their `tsc`**
-> (CI's `web` job stays `continue-on-error` until UI-8). `packages/web/vitest.projects.ts` defines
+> (CI's `web` job stays `continue-on-error` until UI-8). `packages/web/vitest.suites.ts` defines
 > two projects: **`ui`** (jsdom; needs nothing running — `npx vitest --project ui`) and **`live`**
 > (`tests/live/`; the service and `ApiStore` suites run against the real server and a test Postgres,
 > and **fail, never skip,** without one). Run the SPA suite under **Node 22** — Node 25's built-in
@@ -40,8 +41,14 @@ concrete subagent definitions live in `.claude/agents/`.
 > `ui/common/failure.ts` maps every `ApiError` to one sentence at the point of action, **no failure
 > toasts**, only a `Refusal`'s message is shown verbatim) and the card and the counter refresh live
 > (UI-5: `ui/common/useChanges` over `services.changes`, re-reading through the quiet
-> `services.background` — a re-read nobody asked for fails silently), but no one has driven the SPA
-> through a browser (UI-6). `npm run seed:dev -w @cafe/web` seeds a running backend.
+> `services.background` — a re-read nobody asked for fails silently). **UI-6** drives it in a real
+> browser: `npm run e2e -w @cafe/web` runs Puppeteer against a **running Compose bundle**
+> (`docker compose --profile web up -d --build --wait`; nginx at `:8080`, the admin from the root
+> `.env`) and fails, never skips, without one — 15 specs, green, including a stamp landing on an
+> open card from a second device. Its first run found that nginx forwarded a port-less `Host`, so
+> every browser write on `:8080` was `403 forbidden_origin` (register X9, fixed). The Vitest
+> workspace file is **`vitest.suites.ts`** — Vitest 2.1 auto-detects `vitest.projects.*` and it was
+> hijacking the e2e config. `npm run seed:dev -w @cafe/web` seeds a running backend.
 >
 > **⚠ The `## UI` section below still describes deleted things.** UI-0 (done, 2026-09-16) deleted
 > the **Prototype panel and its `DevTrigger`**, the **pairing flow** (`PairingContext`,
@@ -125,7 +132,7 @@ Run it with `docker compose up` (`compose.dev.yml` for development, with mailpit
   through its own `package.json` `exports` map (not a path alias), checked by a single strict
   compiler. **`@cafe/server`** (`packages/server/`) is the production backend. **`@cafe/web`**
   (`packages/web/`) is the prototype SPA. See `docs/STATUS.md` for phase-by-phase detail.
-- SPA (`@cafe/web`): React + TypeScript + Vite, react-router (`HashRouter`), `qrcode` + `html5-qrcode` for the card QR and the till scanner, Vitest + jsdom, `puppeteer` devDep (e2e in `packages/web/e2e/`, still pointed at the deleted Pages build — register X5). **No** IndexedDB, `peerjs`, EmailJS or TURN: all four went in Phase 6.
+- SPA (`@cafe/web`): React + TypeScript + Vite, react-router (`HashRouter`), `qrcode` + `html5-qrcode` for the card QR and the till scanner, Vitest + jsdom, `puppeteer` devDep (e2e in `packages/web/e2e/`, driving the running Compose bundle — UI-6). **No** IndexedDB, `peerjs`, EmailJS or TURN: all four went in Phase 6.
 - Production (target): same React frontend; **Node + TypeScript + Express/Fastify + PostgreSQL** backend; flat-rate VPS + Cloudflare. Apple Wallet updates need the backend (PassKit + APNs); Google Wallet via REST. Email via a server-side provider — **built** (`packages/server/src/mail/`, SMTP via `nodemailer`; mailpit in dev, SES/Brevo/Resend in production, all over one `MAIL_SMTP_URL`), which retires `EmailJsMailer` in the server build. The server runs on plain `node` against emitted `dist/` (`packages/server/tsconfig.build.json`), not `tsx`, outside `dev`.
 - TypeScript throughout. The `packages/shared/src/domain/`, `packages/shared/src/ports/`, `packages/web/src/adapters/`, and `packages/web/src/services/` layers match `docs/SPEC.md §12`. The `packages/web/src/ui/` layout diverges (see STATUS.md divergences g, k) — record any further UI deviations there.
 

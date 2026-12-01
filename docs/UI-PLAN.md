@@ -5,12 +5,12 @@
 > its **47** test files failing to load (this plan first said 53; 47 is the count STATUS has
 > carried since Phase 10 moved the domain suites into `@cafe/shared`) — every one traceable to a
 > Phase 6 deletion. This plan makes it green again *against the API*, not against the store that
-> was deleted. **UI-0, UI-1, UI-1b, UI-2, UI-3, UI-4 and UI-5 are done: 0 errors, all 54 test files load and pass
-> (526 tests), and `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2).**
-> What is left is behaviour, not compilation: environment and e2e (UI-6), install (UI-7), the gates
-> (UI-8) and the docs (UI-9).
+> was deleted. **UI-0 through UI-6 are done: 0 errors, all 54 test files load and pass (526 tests),
+> `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2), and the
+> Puppeteer e2e suite drives the real Compose bundle in a browser (UI-6, 15 specs).** What is left:
+> install (UI-7), the gates (UI-8) and the docs (UI-9).
 >
-> **Input:** [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md) — 35 rows saying what the backend does,
+> **Input:** [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md) — 37 rows saying what the backend does,
 > what the UI does today, and the gap. That register is the specification; this file is the
 > sequence. A row is not "done" until its register entry says so. **Every decision this plan was
 > blocked on was answered on 2026-10-03** (§1), which added one phase — **UI-1b**, retiring the PIN
@@ -88,7 +88,7 @@ rode along in UI-2 (done 2026-10-04); neither blocked anything.
 - [x] **UI-3** — Screens whose behaviour the backend changed → Register, LostCard, card menu, Scan, config bounds, account sheet and the boot reconcile now match the server; 47 files / 360 tests ✅ 2026-10-04
 - [x] **UI-4** — Error and offline states on screen → every screen reports a failure at the point of action (one shared mapper, no failure toasts); Scan keeps an unsent commit and its key for retry; 51 files / 472 tests ✅ 2026-10-04
 - [x] **UI-5** — Liveness: the SSE subscriber replaces `dataVersion` → `Card` and `Panel` re-read on `GET /events` signals through quiet background reads; a deleted card and a re-issued code have designed responses; 54 files / 526 tests ✅ 2026-12-01
-- [ ] **UI-6** — Environment, serving, e2e
+- [x] **UI-6** — Environment, serving, e2e → base `/`, `.env.example` rewritten, the Puppeteer suite drives the Compose bundle (15 specs, green); it found an nginx `Host` bug that refused every browser write on `:8080` ✅ 2026-12-01
 - [ ] **UI-7** — Camera permission + install as a home-screen app
 - [ ] **UI-8** — Close the gates (CI + Compose stop excusing the SPA)
 - [ ] **UI-9** — Docs (the deferred BACKEND-PLAN Phase 11, plus `CLAUDE.md`)
@@ -338,7 +338,7 @@ clean (this phase did edit the port — P9 below).
   now takes a `TrustedStore`; `ApiStore`'s two rejecting stubs are gone, and
   `tests/adapters/ApiStore.test.ts` asserts `ApiStore` has none of `TrustedStore`'s methods. The
   server suite stayed at 439, green.
-- **P6 harness — no fake store.** `packages/web/vitest.projects.ts` (a Vitest workspace, referenced
+- **P6 harness — no fake store.** `packages/web/vitest.suites.ts` (a Vitest workspace, referenced
   from `vite.config.ts` `test.workspace` so the e2e config is unaffected) defines two projects:
   **`ui`** (jsdom, everything except `tests/live/**`) and **`live`** (node, a single fork — the files
   share one server and global config). `tests/live/globalSetup.ts` checks the database and **fails,
@@ -688,6 +688,49 @@ a future staff/admin split would be a route-level split under `/staff`, not a Vi
 the API on the same site (`SameSite=Lax` cookies and the same-origin check on mutating requests); an
 SPA on `*.github.io` calling an API elsewhere carries no session cookie, and Safari blocks
 third-party cookies outright. The deploy target is the nginx bundle, which serves both.
+
+**As built (2026-12-01).** Unit shape unchanged — `@cafe/web` **54 files / 526 tests**, 0 errors,
+bundle builds; `@cafe/shared` 85, `@cafe/server` 439 — plus **15 e2e specs in 5 files, green against
+the running bundle**.
+
+*Environment (X5).* `vite.config.ts` defaults the base to `/` (`VITE_BASE` still overrides);
+`packages/web/.env.example` is rewritten around the three surviving variables — `VITE_API_BASE`
+(default `/api`), `VITE_BASE` (default `/`), `VITE_GOOGLE_PLACE_ID` — plus the dev-only
+`VITE_DEV_API_TARGET`, and says plainly that nothing in it may be secret. `vite-env.d.ts` drops the
+deleted `VITE_DEV_TRANSPORT` / `VITE_DATASTORE` flags. The web `Dockerfile` loses its
+"does not build yet" note and its `ENV VITE_BASE=/` (now the default).
+
+*The e2e suite* (`packages/web/e2e/`, `npm run e2e -w @cafe/web`) **drives a running Compose bundle**
+— `docker compose --profile web up -d --build --wait` — through nginx at `E2E_URL` (default
+`http://localhost:8080/`). `globalSetup.ts` starts nothing: it checks the SPA shell and
+`/api/readyz` are served and that the admin (`E2E_ADMIN_*`, else `BOOTSTRAP_ADMIN_*` from the root
+`.env`, as `ops/smoke.sh` reads it) can sign in, and **fails — never skips —** otherwise. Fixtures go
+through the API with `createServices` (a staff account per test that needs one), and `cleanUp()`
+deletes every card and account a file made, because the bundle may be someone's dev database.
+Specs: `welcome` (3), `card` (4 — register with name/email/consent, the threshold read from the
+server's config; QR overlay and menu; **the phone remembers its card** via the HttpOnly cookie;
+delete behind the 3-second hold, then a stranger again), `staff` (3 — long-press, wrong credentials
+on a throwaway name so no real account's lockout counts, a real account signs in under its own name),
+**`live` (2 — two browser contexts: staff type the card's code at the till, stage, Commit now, and the
+phone's second cup lights up with no reload, a `window` marker proving it; an admin's deletion reaches
+the open card as "This card has been deleted")**, and `regression` (3, unchanged).
+
+*What the first browser run found.*
+- **nginx forwarded a port-less `Host`** (`$host`), and the server's same-origin check compares `Host`
+  with `Origin` — so on `:8080` **every write from a browser was `403 forbidden_origin`** (behind TLS
+  on 443 the two agree, which is why nothing else noticed). Now `$http_host`. Proven both ways: a
+  direct request with the old header is refused, and with `$host` restored the six e2e specs that
+  write all fail. New register row **X9**.
+- **`vitest.projects.ts` was auto-detected by Vitest 2.1** (it looks for `vitest.workspace.*` *and*
+  `vitest.projects.*`), so any config beside it — the e2e one included — silently ran the unit
+  workspace instead. Renamed to `vitest.suites.ts`; the comment that claimed the old name was safe is
+  corrected.
+- Labels are uppercased by CSS and `innerText` follows it, so the text waiters match case-insensitively.
+
+*Not done here.* The suite is not in CI — the `web` image joins the `bundle` job in **UI-8**, and the
+e2e can ride along then. Safari is not driven (Puppeteer is Chrome); `Secure` cookies on
+`http://localhost` are a Chrome/Firefox allowance. Recovery by mail and the admin screens have no e2e
+spec yet.
 
 ### UI-7 — Camera permission + home-screen install
 Row S5, and scope the triage added rather than the backend (SCOPE-DECISIONS §4.1). `manifest.json`,

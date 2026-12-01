@@ -9,10 +9,11 @@
 # misconfigured container fails immediately and says why, rather than failing on
 # the first request that happens to need the value.
 #
-# ⚠ `web` is behind a profile because the SPA does not compile. Phase 6 retired
-# the IndexedDB prototype and left its screens standing; the UI is reconciled
-# against the backend in a later pass (SCOPE-DECISIONS §6). Removing
-# `profiles: [web]` is the whole of what the UI pass has to change here.
+# ⚠ `web` is still behind a profile. It was put there because Phase 6 left the
+# SPA unable to compile; it has compiled since UI-2 and the e2e suite drives it
+# through this bundle (UI-6), but the profile is one of the two gates UI-8
+# closes (register X8). Removing `profiles: [web]` is the whole of that change
+# here.
 
 name: cafe-loyalty
 

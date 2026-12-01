@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Café Loyalty SPA — React + Vite.",
+  "description": "Caf\u00e9 Loyalty SPA \u2014 React + Vite.",
   "scripts": {
     "predev": "npm --prefix ../shared run build",
     "dev": "vite",
@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -b --noEmit",
-    "e2e": "vite build && vitest run --config vitest.e2e.config.ts",
+    "pree2e": "npm --prefix ../shared run build",
+    "e2e": "vitest run --config vitest.e2e.config.ts",
     "seed:dev": "vite-node dev/seed.ts"
   },
   "dependencies": {

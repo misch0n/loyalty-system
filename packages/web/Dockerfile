@@ -2,18 +2,12 @@
 #
 # @cafe/web — the SPA, built and served by nginx.
 #
-# ⚠ THIS IMAGE DOES NOT BUILD YET, AND THAT IS THE EXPECTED STATE.
+# The SPA is built with its defaults (register X5): served at `/`, reaching the
+# API at `/api` on the same origin — which is what `ops/nginx/default.conf`
+# serves. Nothing secret is baked in; there is nothing secret to bake.
 #
-# Phase 6 retired the IndexedDB prototype and left the screens that used it in
-# place; `tsc -b` fails and so does `vite build`. The maintainer chose that on
-# 2026-09-16 (SCOPE-DECISIONS §6): the backend is built first, and the UI is
-# adjusted to it afterwards. So the `web` service sits behind a Compose profile
-# and `docker compose up` brings up the database and the API without it — see
-# `compose.yml` and `ops/README.md`.
-#
-# Everything here is written and reviewed against the server it has to talk to,
-# so the UI pass inherits a working proxy rather than starting one. What it will
-# need to change: nothing in this file, once the SPA compiles.
+# The `web` Compose service still sits behind a profile until UI-8 closes the
+# gates; the image itself builds (UI-2) and is what the e2e suite drives (UI-6).
 
 # --- build ------------------------------------------------------------------
 FROM node:22-bookworm-slim AS build
@@ -32,11 +26,6 @@ RUN npm ci --include-workspace-root --workspace @cafe/shared --workspace @cafe/w
 COPY packages/shared packages/shared
 COPY packages/web packages/web
 
-# `vite.config.ts` still defaults `base` to `/loyalty-system/` for the GitHub
-# Pages demo that Phase 6 deleted. Served from nginx the app lives at the root.
-# (Register row X5: what the SPA's environment should actually be is a UI-pass
-# decision — this is the one value the bundle cannot do without.)
-ENV VITE_BASE=/
 RUN npm run build --workspace @cafe/web
 
 # --- runtime ----------------------------------------------------------------

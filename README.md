@@ -19,19 +19,23 @@ working rules for agents in [`CLAUDE.md`](CLAUDE.md); current build status in
 >
 > **`@cafe/web` compiles and builds again (UI-2, 2026-10-04)** — it was deliberately red from
 > Phase 6 until then ([`docs/SCOPE-DECISIONS.md`](docs/SCOPE-DECISIONS.md) §6: the backend was built
-> first and the UI is being rewritten against it). After UI-5 (2026-12-01) it has 0 TypeScript
+> first and the UI is being rewritten against it). After UI-6 (2026-12-01) it has 0 TypeScript
 > errors, 526 tests in 54 files all passing (46 `ui` files and 8 `live` files that run against a
 > real server), and `npm run build -w @cafe/web` produces a bundle. The rewrite continues in
-> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-6, environment and e2e, next) against the 35 conflicts in
+> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-7, home-screen install, next) against the 37 conflicts in
 > [`docs/UI-RECONCILIATION.md`](docs/UI-RECONCILIATION.md). UI-3 made registration require name and
 > email, replaced the recovery link with a typed code, reduced the card menu to a single delete, and
 > swapped the identity adapter for `ServerIdentityStore` over `/me`. UI-4 put failures on screen:
 > every screen reports offline, server and rate-limit failures where the user acted (no failure
 > toasts), and the staff till keeps an unsent commit, with its idempotency key, so a retry cannot
 > double-add. UI-5 made the customer's card and the counter's "last hour" refresh live over
-> `GET /events`, and gave a deleted card and a re-issued code their own screens. **Green is not
-> "works":** nobody has driven the SPA through a browser against the real server, so **there is no demoable build until the remaining phases land**, and
-> the live-demo link is gone with the Pages workflow.
+> `GET /events`, and gave a deleted card and a re-issued code their own screens. UI-6 drove it in a
+> real browser for the first time: a Puppeteer suite against the Compose bundle (15 specs — a stamp
+> landing on an open card from a second device among them), which found an nginx bug that refused
+> every browser write on `:8080`. **Still not shipped:** the SPA's Compose service and CI job are not
+> yet gates (UI-8), and nobody has tried it on an iPhone. It runs locally
+> (`docker compose --profile web up -d --build --wait`, then `http://localhost:8080/`), but **there is
+> no deployed demo yet** — the live-demo link went with the Pages workflow.
 >
 > **The feature table and screen descriptions below still describe the pre-migration SPA** —
 > several rows no longer match the tree. They are rewritten in UI-PLAN's UI-9. The
@@ -475,8 +479,8 @@ packages/
     ├── dev/                       # jarFetch.ts (cookie-jar fetch for Node), seed.ts (npm run seed:dev)
     ├── tests/                     # Vitest: live/ (service + ApiStore suites against the real server),
     │                              #   adapters, qr, config, ui/app/session, services/Services.test.ts
-    ├── e2e/                       # Puppeteer smoke suite (headless Chrome; does not run — UI-6)
-    ├── index.html, public/, vite.config.ts, vitest.projects.ts (ui + live projects), vitest.e2e.config.ts, tsconfig*.json
+    ├── e2e/                       # Puppeteer suite, drives the running Compose bundle (npm run e2e)
+    ├── index.html, public/, vite.config.ts, vitest.suites.ts (ui + live projects), vitest.e2e.config.ts, tsconfig*.json
     └── .env.example               # documents required build-time secrets (stale post-Phase 6 — see STATUS.md)
 .github/workflows/ci.yml       # contract · server (+Postgres service) · bundle (compose) · web
 ops/                           # backup.sh, restore.sh, smoke.sh, drill.sh, nginx/, README.md
@@ -560,6 +564,12 @@ Firefox accept `Secure` cookies on `http://localhost`, Safari may not — use Ch
   against a real server it spawns from the server's built `dist/` and a test Postgres at
   `TEST_DATABASE_URL` (default `postgres://cafe:cafe@localhost:5432/cafe_loyalty_test`). Without a
   database it **fails, never skips**.
+- **SPA in a real browser (e2e):** `docker compose --profile web up -d --build --wait`, then
+  `npm run e2e -w @cafe/web` — Puppeteer drives the bundle's nginx at `http://localhost:8080/`
+  (`E2E_URL`), signing in as the bootstrap admin from `.env` (`E2E_ADMIN_USERNAME` /
+  `E2E_ADMIN_PASSWORD` override). It starts nothing, fails rather than skips without a bundle, and
+  deletes the cards and staff accounts it creates. Use a dev or CI bundle, never production
+  ([`packages/web/e2e/README.md`](packages/web/e2e/README.md)).
 - **Backend hot reload, outside Docker:** the opt-in `npm run dev:local -w @cafe/server` and
   `migrate:local` load `packages/server/.env` through `node --env-file`. The plain `dev` / `migrate`
   scripts are unchanged, so CI, the images and remote sandboxes are unaffected.
@@ -591,7 +601,8 @@ flowchart LR
     R --> W["Customer + admin screens match the backend<br/>(UI-3, 2026-10-04)"]:::done
     W --> X["Error and offline states on screen;<br/>unsent commits kept for retry<br/>(UI-4, 2026-10-04)"]:::done
     X --> Y["Card + counter live over GET /events;<br/>quiet re-reads (UI-5, 2026-12-01)"]:::done
-    Y --> V["Environment, e2e, install, gates<br/>(UI-6 onward)"]:::todo
+    Y --> Z["Base /, env file, e2e on the<br/>Compose bundle (UI-6, 2026-12-01)"]:::done
+    Z --> V["Install, gates, docs<br/>(UI-7 onward)"]:::todo
 
     classDef done fill:#eef,stroke:#5b6cc0;
     classDef cut fill:#eee,stroke:#888,stroke-dasharray:3;
