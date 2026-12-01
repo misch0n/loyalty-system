@@ -217,6 +217,13 @@ Two facts found while answering:
 This is **scope the triage did not contain** — added because it is the answer to Q4. It lands
 with the staff-counter work in Phase 6; step 4 can land any time.
 
+**Built in UI-7 (2026-12-01)** — register S5. Step 1 in code (manifest, icons, iOS tags); step 2
+written up in `ops/README.md` → "Setting up the till"; step 3 as release on leaving the scan screen
+and when the page is hidden (the device locking is the idle case — no timer was added); step 4 within
+a visit to the scan screen. Since Q6 returns the till to the counter after each commit, which leaves
+the scan screen, step 4 does not span customers served to the end — steps 1–2 cover that reopen, as
+step 3 assumes. Not yet tried on an iPhone.
+
 ---
 
 ## 5 · Documentation this contradicts (reconcile before implementing)

@@ -16,7 +16,8 @@
     "typecheck": "tsc -b --noEmit",
     "pree2e": "npm --prefix ../shared run build",
     "e2e": "vitest run --config vitest.e2e.config.ts",
-    "seed:dev": "vite-node dev/seed.ts"
+    "seed:dev": "vite-node dev/seed.ts",
+    "icons": "vite-node dev/icons.ts"
   },
   "dependencies": {
     "@cafe/shared": "*",

@@ -60,6 +60,44 @@ browser (fixed in UI-6). A front proxy must pass `Host` through unchanged too.
 
 ---
 
+## Setting up the till
+
+The till is the same app the customers use; it becomes the till when staff sign
+in. Each till device needs a one-time setup so the camera is not asked for over
+and over (register S5, SCOPE-DECISIONS §4.1). The camera also needs HTTPS (see
+TLS above), or `localhost`.
+
+1. **Install it as a home-screen app.** On an iPhone or iPad, open the café's
+   address in Safari, then Share → **Add to Home Screen**, and from then on open
+   the till from that icon. On Android, Chrome's menu → **Install app**. It runs
+   full screen, and the triage's expectation (§4.1) is that iOS keeps an
+   installed app's camera grant rather than asking again — not yet confirmed on
+   a device. **The camera works inside an installed app only from iOS 16.4;**
+   below that, skip this step and keep the till in Safari.
+2. **Or, in Safari, allow the camera once:** the page menu at the left of the
+   address bar → **Website Settings** → Camera → **Allow**. Safari then opens the
+   camera without asking. This is the fallback for a device older than iOS 16.4.
+3. **Sign in on the installed app**, with **Remember this device** (30 days). If
+   the installed app opens on the welcome screen rather than the counter, it did
+   not take Safari's sign-in with it: sign in there once.
+
+What the till does with the camera: it opens it when the scan screen opens and
+**pauses** it — never closes it — while a looked-up card is on screen, so "Scan
+next" and "Scan again" go back to the same camera and cannot prompt. It
+**closes** it, and the camera light goes out, when staff leave the scan screen —
+which a saved commit does, returning to the counter — or the till locks or
+switches app. So each customer served to the end opens the camera afresh. That
+is by design (§4.1: release it freely once a re-prompt costs nothing), and steps
+1 and 2 are what make it cost nothing. Without either, Safari may ask each time.
+
+The install tags apply to the whole app, so a **customer** can add their card to
+the home screen too. If iOS keeps the installed app's cookies apart from
+Safari's, as it has done, their card will not be remembered there: the app
+opens on the welcome screen, and "I already have one" gets the card back by
+email. Not yet tried on a device.
+
+---
+
 ## Development
 
 ```bash

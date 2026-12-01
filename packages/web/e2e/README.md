@@ -21,7 +21,11 @@ npm run e2e -w @cafe/web
   in with — that `cleanUp()` deletes again after each file.
 - `*.e2e.ts` — `welcome`, `card` (register, remembered on return, delete),
   `staff` (sign-in), `live` (two devices: a stamp lands on the open card without a
-  reload; an admin's deletion reaches it), `regression` (the reference bug list).
+  reload; an admin's deletion reaches it), `install` (UI-7: Chrome's own
+  installability check, and a till that keeps one camera for a visit to the scan
+  screen, paused between lookups —
+  on Chrome's fake capture device, `launchBrowser({ camera: true })`), `regression`
+  (the reference bug list).
 
 **Use a development or CI bundle, never production:** the suite creates cards and
 staff accounts (uniquely named, deleted afterwards — deleted cards stay as

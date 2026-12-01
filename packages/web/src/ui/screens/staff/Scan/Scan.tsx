@@ -5,9 +5,10 @@
  *   scanning   — live camera inside the `<ScanView>` frame; decode → resolve.
  *                The card-code field below it is the fallback for a blocked or
  *                missing camera
- *   resolved   — camera collapses; `<CustChip>` confirms WHO, then the UNIFIED
- *                counter: a points slider AND a reward checklist (pre-checked
- *                from the scan), staged together for ONE atomic call
+ *   resolved   — the camera is hidden and PAUSED, not released (S5);
+ *                `<CustChip>` confirms WHO, then the UNIFIED counter: a points
+ *                slider AND a reward checklist (pre-checked from the scan),
+ *                staged together for ONE atomic call
  *   pending    — a 3-second blocking hold that summarizes exactly what is about
  *                to be written, with Cancel and Commit now. NOTHING is written
  *                until the window elapses
@@ -64,6 +65,7 @@ import {
 import { formatWait, useRetryCountdown } from '../../../common/useRetryCountdown';
 import { TopBar, ScanView, CustChip, StateLabel } from '../_parts';
 import { useStaffGuard } from '../useStaffGuard';
+import { usePageVisible } from '../../../common/usePageVisible';
 import { startScanner, type ScannerHandle } from '../../../../qr/scan';
 import { parseScan, type ScanResult } from '../../../../qr/encode';
 import {
@@ -201,6 +203,9 @@ export function Scan(): JSX.Element {
   const toast = useToast();
 
   const [phase, setPhase] = useState<Phase>('scanning');
+  /** The phase as last rendered, for the camera's decode callback (which outlives renders). */
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
   const [state, setState] = useState<CustomerState | null>(null);
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
@@ -220,14 +225,24 @@ export function Scan(): JSX.Element {
   const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [remainingMs, setRemainingMs] = useState(HOLD_MS);
-  /** Bumped to restart the camera when a lookup fails while already `scanning`. */
-  const [cameraRun, setCameraRun] = useState(0);
+  /** Bumped when the camera finishes opening, so the lifecycle effect looks again. */
+  const [cameraOpened, setCameraOpened] = useState(0);
+  const pageVisible = usePageVisible();
 
   const lookupWait = useRetryCountdown();
   const commitWait = useRetryCountdown();
   const startLookupWait = lookupWait.start;
 
+  /** The open camera. Paused — not released — while a card is on screen (S5). */
   const scannerRef = useRef<ScannerHandle | null>(null);
+  /** A camera is being opened (the browser may be asking for permission). */
+  const openingRef = useRef(false);
+  /**
+   * The last release, still settling. Opening waits for it: html5-qrcode tears
+   * down by clearing the region, and a release that lands after the next open
+   * would wipe the new preview.
+   */
+  const releasedRef = useRef<Promise<void>>(Promise.resolve());
   const manualRef = useRef<HTMLInputElement | null>(null);
   const resolvingRef = useRef(false);
   /** Camera decodes before this instant are ignored (see LOOKUP_PAUSE_MS). */
@@ -253,10 +268,12 @@ export function Scan(): JSX.Element {
     };
   }, []);
 
-  const stopCamera = useCallback(async () => {
+  /** Release the camera (its light goes out). The next scan opens it afresh. */
+  const stopCamera = useCallback(() => {
     const handle = scannerRef.current;
     scannerRef.current = null;
-    if (handle) await handle.stop();
+    if (handle) releasedRef.current = releasedRef.current.then(() => handle.stop());
+    return releasedRef.current;
   }, []);
 
   /** Move into the resolved state for a freshly-fetched customer + scan. */
@@ -279,7 +296,9 @@ export function Scan(): JSX.Element {
   /**
    * Look a customer up and move on. "Not found" (`null`) is an answer and goes
    * to `notfound`; a THROW is a failure to ask — it stays on `scanning`, with
-   * the camera restarted and the reason shown where the code came from.
+   * the camera still running and the reason shown where the code came from.
+   * The camera is not touched here: decodes are ignored while a lookup is out,
+   * and leaving `scanning` is what pauses it.
    */
   const lookup = useCallback(
     async (
@@ -288,11 +307,13 @@ export function Scan(): JSX.Element {
       toScan: (found: CustomerState) => ScanResult,
     ) => {
       resolvingRef.current = true;
-      await stopCamera();
       setActionError(null);
       setNotice(null);
       try {
         const found = await find();
+        // Found or not, this code has been read: stop reading now, not when the
+        // effect gets round to it — a read in between would look it up twice.
+        scannerRef.current?.pause();
         setScanError(null);
         setManualError(null);
         if (!found) {
@@ -302,6 +323,9 @@ export function Scan(): JSX.Element {
         const fresh = await services.loyalty.getState(found.customer.id);
         enterResolved(fresh, toScan(found));
       } catch (err) {
+        // Still scanning: if the card was found but its state could not be
+        // read, the camera was already paused — read again.
+        scannerRef.current?.resume();
         const wait = retryAfterOf(err);
         pauseUntilRef.current = Date.now() + Math.max(LOOKUP_PAUSE_MS, (wait ?? 0) * 1000);
         if (wait !== null) startLookupWait(wait);
@@ -314,18 +338,17 @@ export function Scan(): JSX.Element {
             setManualError(message);
           }
         }
-        // Still `scanning`, so the camera effect will not re-run by itself.
-        setCameraRun((n) => n + 1);
       } finally {
         resolvingRef.current = false;
       }
     },
-    [services, stopCamera, enterResolved, startLookupWait],
+    [services, enterResolved, startLookupWait],
   );
 
   // ── resolve a scanned code (card or reward QR) ──────────────────────────
   const resolve = useCallback(
     async (text: string) => {
+      if (phaseRef.current !== 'scanning') return; // a hidden camera still finishing a resume
       if (resolvingRef.current || Date.now() < pauseUntilRef.current) return;
       let parsed: ScanResult;
       try {
@@ -367,35 +390,76 @@ export function Scan(): JSX.Element {
     [services, lookup],
   );
 
-  // ── camera lifecycle (only while scanning, and only once the screen shows) ─
-  // The guard renders "Loading…" until the boot check settles; starting the
-  // scanner then would find no region to draw into and read as "no camera".
+  /** The camera outlives renders; its decode callback reads the latest `resolve`. */
+  const resolveRef = useRef(resolve);
+  useEffect(() => {
+    resolveRef.current = resolve;
+  });
+
+  // ── camera lifecycle (register S5, SCOPE-DECISIONS §4.1) ─────────────────
+  // One camera per visit to this screen. It opens the first time the screen
+  // scans, is PAUSED while a looked-up card is on screen and RESUMED by "Scan
+  // next" / "Scan again", and is released when the staffer leaves the screen or
+  // the page is hidden (the till locked or switched away from: the light goes
+  // out). Pausing keeps the device, so going back to the camera within a visit
+  // cannot raise the browser's permission prompt.
+  //
+  // A saved commit returns to the counter (S2), which leaves this screen, so
+  // the usual next customer opens the camera afresh. What keeps THAT from
+  // prompting is the one-time setup §4.1 chose as the root fix: the till runs
+  // as an installed app, or Safari is set to allow the camera
+  // (ops/README.md → "Setting up the till").
+  //
+  // The guard renders "Loading…" until the boot check settles; opening the
+  // camera then would find no region to draw into and read as "no camera".
   const guardOpen = guard.redirect === null;
   useEffect(() => {
-    if (phase !== 'scanning' || !guardOpen) return;
-    let cancelled = false;
+    if (!guardOpen) return;
+    if (!pageVisible) {
+      void stopCamera();
+      return;
+    }
+    const camera = scannerRef.current;
+    if (phase !== 'scanning') {
+      camera?.pause();
+      return;
+    }
+    if (camera) {
+      camera.resume();
+      return;
+    }
+    if (openingRef.current) return;
+    // Open it — once per arrival at `scanning` (and again when a hidden page
+    // comes back): a camera that is refused is not asked for again until then.
+    openingRef.current = true;
     setCameraError(null);
-    void (async () => {
-      try {
-        const handle = await startScanner(SCAN_REGION_ID, (text) => void resolve(text));
-        if (cancelled) {
-          await handle.stop();
-          return;
-        }
-        scannerRef.current = handle;
-      } catch (err) {
-        if (!cancelled) {
+    void releasedRef.current
+      .then(() => startScanner(SCAN_REGION_ID, (text) => void resolveRef.current(text)))
+      .then(
+        (handle) => {
+          openingRef.current = false;
+          // Moved on while it opened (a typed code looked up while the
+          // permission prompt was up): release it rather than pause it. It has
+          // not shown a frame yet — html5-qrcode cannot pause it until it has,
+          // and would size its scan box from a hidden region — and the next
+          // "Scan next" opens one into a visible screen.
+          if (!mountedRef.current || phaseRef.current !== 'scanning') {
+            void handle.stop();
+            return;
+          }
+          // Hidden while it opened: this effect, run again, releases it.
+          scannerRef.current = handle;
+          setCameraOpened((n) => n + 1);
+        },
+        (err: unknown) => {
+          openingRef.current = false;
+          if (!mountedRef.current) return;
           setCameraError(cameraBlocked(err) ? CAMERA_BLOCKED : CAMERA_UNAVAILABLE);
           // Both point at the card-code field — put the cursor there.
           manualRef.current?.focus();
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-      void stopCamera();
-    };
-  }, [phase, guardOpen, cameraRun, resolve, stopCamera]);
+        },
+      );
+  }, [phase, guardOpen, pageVisible, cameraOpened, stopCamera]);
 
   // Keep the guard's actor readable from the countdown effect's closure.
   useEffect(() => {
@@ -422,7 +486,7 @@ export function Scan(): JSX.Element {
     return () => clearInterval(timer);
   }, [phase, staged]);
 
-  // Stop the camera if the screen unmounts.
+  // Leaving the screen releases the camera.
   useEffect(() => () => void stopCamera(), [stopCamera]);
 
   if (guard.redirect) return guard.redirect;
@@ -680,13 +744,18 @@ export function Scan(): JSX.Element {
     <div className="screen bg-cream staff-scan">
       <TopBar role={actor.role === 'admin' ? 'Admin' : 'Counter'} />
       <div className="screen-pad staff-scan__body">
+        {phase === 'scanning' && <StateLabel>state · scanning</StateLabel>}
+        {/* Mounted in every state, hidden outside `scanning`: html5-qrcode keeps
+            its preview in this region, and removing it would throw away the
+            camera that is paused while a card is on screen (S5). */}
+        <div className="staff-scan__camera" hidden={phase !== 'scanning'}>
+          <ScanView
+            caption="Point at the customer’s code"
+            videoSlot={<div id={SCAN_REGION_ID} className="staff-scan__region" />}
+          />
+        </div>
         {phase === 'scanning' && (
           <>
-            <StateLabel>state · scanning</StateLabel>
-            <ScanView
-              caption="Point at the customer’s code"
-              videoSlot={<div id={SCAN_REGION_ID} className="staff-scan__region" />}
-            />
             {cameraError && (
               <p className="staff-scan__error staff-scan__camera-error" role="alert">
                 {cameraError}

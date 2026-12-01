@@ -13,12 +13,36 @@ import { startScanner } from '../../../../qr/scan';
 import { Scan } from './Scan';
 
 // jsdom has no camera; capture the scanner's decode callback so tests can inject
-// a scanned code directly.
-const scanMock = vi.hoisted(() => ({ cb: null as ((text: string) => void) | null }));
+// a scanned code directly, and every handle it opened so tests can see whether
+// the camera was paused, resumed or released. Like the real one, a paused
+// camera reads nothing.
+interface FakeCamera {
+  paused: boolean;
+  pause: ReturnType<typeof vi.fn>;
+  resume: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+}
+const scanMock = vi.hoisted(() => ({
+  cb: null as ((text: string) => void) | null,
+  cameras: [] as FakeCamera[],
+}));
 vi.mock('../../../../qr/scan', () => ({
   startScanner: vi.fn(async (_id: string, cb: (text: string) => void) => {
-    scanMock.cb = cb;
-    return { stop: vi.fn().mockResolvedValue(undefined) };
+    const camera: FakeCamera = {
+      paused: false,
+      pause: vi.fn(() => {
+        camera.paused = true;
+      }),
+      resume: vi.fn(() => {
+        camera.paused = false;
+      }),
+      stop: vi.fn().mockResolvedValue(undefined),
+    };
+    scanMock.cb = (text) => {
+      if (!camera.paused) cb(text);
+    };
+    scanMock.cameras.push(camera);
+    return camera;
   }),
 }));
 // Resolve scans deterministically: a `/r?ids=…&c=…` URL → reward scan, anything
@@ -84,6 +108,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   scanMock.cb = null;
+  scanMock.cameras = [];
 });
 
 afterEach(() => {
@@ -169,6 +194,12 @@ async function inject(code: string) {
   });
 }
 
+/** The camera's frame is on screen — it is in the DOM in every state, hidden outside `scanning`. */
+function cameraShown(): boolean {
+  const camera = container.querySelector<HTMLElement>('.staff-scan__camera');
+  return camera !== null && !camera.hidden && camera.querySelector('.scanview') !== null;
+}
+
 function forestButton(label: string): HTMLButtonElement {
   return Array.from(container.querySelectorAll('button.btn-forest')).find((b) =>
     b.textContent?.includes(label),
@@ -195,7 +226,7 @@ describe('Staff Scan', () => {
   it('starts in the scanning state with the ScanView frame', async () => {
     await mountScan(fakeServices());
     expect(container.querySelector('.topbar')).not.toBeNull();
-    expect(container.querySelector('.scanview')).not.toBeNull();
+    expect(cameraShown()).toBe(true);
     expect(container.querySelector('.staff-scan__region')).not.toBeNull();
   });
 
@@ -409,7 +440,7 @@ describe('Staff Scan', () => {
       await inject('https://example.com/menu');
 
       expect(services.loyalty.getStateByToken).not.toHaveBeenCalled();
-      expect(container.querySelector('.scanview')).not.toBeNull();
+      expect(cameraShown()).toBe(true);
       expect(container.querySelector('.staff-scan__scan-error')?.textContent).toContain(
         'Couldn’t read that code',
       );
@@ -447,12 +478,13 @@ describe('Staff Scan', () => {
       await settle();
 
       expect(container.textContent).not.toContain('No card matches that code');
-      expect(container.querySelector('.scanview')).not.toBeNull();
+      expect(cameraShown()).toBe(true);
       expect(container.querySelector('.staff-scan__scan-error')?.textContent).toContain(
         'Couldn’t reach the till system',
       );
-      // The camera was stopped for the lookup and started again after it.
-      expect(startScanner).toHaveBeenCalledTimes(2);
+      // The camera kept running through the lookup — never released and reopened.
+      expect(startScanner).toHaveBeenCalledTimes(1);
+      expect(scanMock.cameras[0].stop).not.toHaveBeenCalled();
     });
 
     it('a typed lookup that fails keeps the code and says why on the field', async () => {
@@ -469,7 +501,7 @@ describe('Staff Scan', () => {
       expect(container.querySelector('.staff-scan__field-error')?.textContent).toContain(
         'The till system had a problem',
       );
-      expect(container.querySelector('.scanview')).not.toBeNull();
+      expect(cameraShown()).toBe(true);
     });
 
     it('a lookup that finds nothing says so and asks them to check they registered', async () => {
@@ -800,7 +832,149 @@ describe('Staff Scan', () => {
       );
 
       await click(lineButton('Scan next'));
-      expect(container.querySelector('.scanview')).not.toBeNull();
+      expect(cameraShown()).toBe(true);
+    });
+  });
+
+  // Register S5 (SCOPE-DECISIONS §4.1): releasing the camera and opening it
+  // again is what makes a browser ask for permission again. Within a visit to
+  // this screen it is paused; it is released on leaving the screen (which a
+  // saved commit does) or hiding the page.
+  describe('the camera within a visit to the scan screen', () => {
+    // Back to jsdom's own answer, quietly — the screen is unmounted next.
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'visibilityState');
+    });
+
+    it('a served customer pauses the camera, and "Scan next" resumes the same one', async () => {
+      await mountScan(fakeServices());
+      await inject(TOKEN);
+
+      expect(container.querySelector('.cust .cn')?.textContent).toBe('Maria');
+      expect(cameraShown()).toBe(false);
+      const camera = scanMock.cameras[0];
+      expect(camera.pause).toHaveBeenCalled();
+      expect(camera.stop).not.toHaveBeenCalled();
+
+      await click(ghostButton('Scan next'));
+      expect(cameraShown()).toBe(true);
+      expect(camera.resume).toHaveBeenCalled();
+      expect(camera.stop).not.toHaveBeenCalled();
+      expect(startScanner).toHaveBeenCalledTimes(1);
+    });
+
+    it('"Scan again" after an unknown card resumes the same camera too', async () => {
+      await mountScan(fakeServices({ getStateByToken: vi.fn().mockResolvedValue(null) }));
+      await inject(TOKEN);
+      expect(container.querySelector('.cust .cn')?.textContent).toBe('No card matches that code');
+
+      await click(forestButton('Scan again'));
+      expect(cameraShown()).toBe(true);
+      expect(scanMock.cameras[0].resume).toHaveBeenCalled();
+      expect(startScanner).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaving the screen releases the camera', async () => {
+      await mountScan(fakeServices());
+      await click(ghostButton('Back'));
+
+      expect(container.textContent).toContain('STAFF PANEL');
+      expect(scanMock.cameras[0].stop).toHaveBeenCalled();
+    });
+
+    it('a hidden page releases the camera, and it opens again when the page is back', async () => {
+      await mountScan(fakeServices());
+      await act(async () => setVisibility('hidden'));
+      await settle();
+      expect(scanMock.cameras[0].stop).toHaveBeenCalledTimes(1);
+
+      await act(async () => setVisibility('visible'));
+      await settle();
+      expect(startScanner).toHaveBeenCalledTimes(2);
+      expect(scanMock.cameras[1].stop).not.toHaveBeenCalled();
+    });
+
+    it('a page hidden mid-customer releases the camera, and the next scan opens one', async () => {
+      await mountScan(fakeServices());
+      await inject(TOKEN);
+      await act(async () => setVisibility('hidden'));
+      await act(async () => setVisibility('visible'));
+      await settle();
+      // Still serving the customer: nothing opens until the camera is wanted.
+      expect(scanMock.cameras[0].stop).toHaveBeenCalled();
+      expect(startScanner).toHaveBeenCalledTimes(1);
+
+      await click(ghostButton('Scan next'));
+      await settle();
+      expect(startScanner).toHaveBeenCalledTimes(2);
+      expect(cameraShown()).toBe(true);
+    });
+
+    it('a camera that opens after the screen moved on is released, and "Scan next" opens one', async () => {
+      // A typed code looked up while the permission prompt was still up. The
+      // late camera has shown no frame — html5-qrcode cannot pause it yet, and
+      // would size its scan box from the hidden region — so it is let go.
+      const opening = deferredCamera();
+      vi.mocked(startScanner).mockImplementationOnce(() => opening.promise);
+      await mountScan(fakeServices());
+      await typeAndSubmit('K39X-Q4T7');
+      expect(container.querySelector('.cust .cn')?.textContent).toBe('Maria');
+
+      await act(async () => opening.resolve());
+      await settle();
+      expect(opening.camera.stop).toHaveBeenCalled();
+      expect(opening.camera.pause).not.toHaveBeenCalled();
+
+      await click(ghostButton('Scan next'));
+      await settle();
+      expect(startScanner).toHaveBeenCalledTimes(2);
+      expect(cameraShown()).toBe(true);
+    });
+
+    it('a read that lands just after a lookup does not look the card up twice', async () => {
+      // The customer is still holding the code up, and the camera reads it
+      // again before the screen has re-rendered: the lookup paused it already.
+      const services = fakeServices();
+      await mountScan(services);
+      await act(async () => {
+        scanMock.cb?.(TOKEN);
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        scanMock.cb?.(TOKEN);
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      });
+      await settle();
+
+      expect(container.querySelector('.cust .cn')?.textContent).toBe('Maria');
+      expect(services.loyalty.getStateByToken).toHaveBeenCalledTimes(1);
+      expect(services.loyalty.getState).toHaveBeenCalledTimes(1);
+    });
+
+    it('a card found but not read keeps the camera reading', async () => {
+      const services = fakeServices({
+        getState: vi.fn().mockRejectedValue(new ApiError({ kind: 'offline' })),
+      });
+      await mountScan(services);
+      await inject(TOKEN);
+      await settle();
+
+      expect(cameraShown()).toBe(true);
+      expect(container.querySelector('.staff-scan__scan-error')?.textContent).toContain(
+        'Couldn’t reach the till system',
+      );
+      expect(scanMock.cameras[0].paused).toBe(false);
+      expect(startScanner).toHaveBeenCalledTimes(1);
+    });
+
+    it('a camera that opens after the staffer left is released', async () => {
+      const opening = deferredCamera();
+      vi.mocked(startScanner).mockImplementationOnce(() => opening.promise);
+      await mountScan(fakeServices());
+      await click(ghostButton('Back'));
+      expect(container.textContent).toContain('STAFF PANEL');
+
+      await act(async () => opening.resolve());
+      await settle();
+      expect(opening.camera.stop).toHaveBeenCalled();
     });
   });
 });
@@ -811,6 +985,32 @@ function errorText(): string {
   return Array.from(container.querySelectorAll('.staff-scan__error'))
     .map((el) => el.textContent ?? '')
     .join(' ');
+}
+
+function ghostButton(label: string): HTMLButtonElement {
+  return Array.from(container.querySelectorAll('button.btn-ghost')).find(
+    (b) => b.textContent?.trim() === label,
+  ) as HTMLButtonElement;
+}
+
+function setVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+/** A camera that opens only when the test says so (the permission prompt is up). */
+function deferredCamera() {
+  const camera: FakeCamera = {
+    paused: false,
+    pause: vi.fn(),
+    resume: vi.fn(),
+    stop: vi.fn().mockResolvedValue(undefined),
+  };
+  let open: (value: typeof camera) => void = () => {};
+  const promise = new Promise<typeof camera>((resolve) => {
+    open = resolve;
+  });
+  return { camera, promise, resolve: () => open(camera) };
 }
 
 function manualInput(): HTMLInputElement {

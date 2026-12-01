@@ -5,10 +5,11 @@
 > its **47** test files failing to load (this plan first said 53; 47 is the count STATUS has
 > carried since Phase 10 moved the domain suites into `@cafe/shared`) — every one traceable to a
 > Phase 6 deletion. This plan makes it green again *against the API*, not against the store that
-> was deleted. **UI-0 through UI-6 are done: 0 errors, all 54 test files load and pass (526 tests),
-> `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2), and the
-> Puppeteer e2e suite drives the real Compose bundle in a browser (UI-6, 15 specs).** What is left:
-> install (UI-7), the gates (UI-8) and the docs (UI-9).
+> was deleted. **UI-0 through UI-7 are done: 0 errors, all 55 test files load and pass (544 tests),
+> `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2), the
+> Puppeteer e2e suite drives the real Compose bundle in a browser (UI-6; 17 specs after UI-7), and
+> the till installs as a home-screen app and keeps one camera per visit to its scan screen (UI-7).**
+> What is left: the gates (UI-8) and the docs (UI-9).
 >
 > **Input:** [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md) — 37 rows saying what the backend does,
 > what the UI does today, and the gap. That register is the specification; this file is the
@@ -89,7 +90,7 @@ rode along in UI-2 (done 2026-10-04); neither blocked anything.
 - [x] **UI-4** — Error and offline states on screen → every screen reports a failure at the point of action (one shared mapper, no failure toasts); Scan keeps an unsent commit and its key for retry; 51 files / 472 tests ✅ 2026-10-04
 - [x] **UI-5** — Liveness: the SSE subscriber replaces `dataVersion` → `Card` and `Panel` re-read on `GET /events` signals through quiet background reads; a deleted card and a re-issued code have designed responses; 54 files / 526 tests ✅ 2026-12-01
 - [x] **UI-6** — Environment, serving, e2e → base `/`, `.env.example` rewritten, the Puppeteer suite drives the Compose bundle (15 specs, green); it found an nginx `Host` bug that refused every browser write on `:8080` ✅ 2026-12-01
-- [ ] **UI-7** — Camera permission + install as a home-screen app
+- [x] **UI-7** — Camera permission + install as a home-screen app → manifest, icons drawn from the logo mark and the iOS tags (Chrome reports it installable); the till's camera is paused, not released, between lookups on one visit to the scan screen — a real browser opened it once where it used to open it after every read; a saved commit still leaves the screen and releases it, which the one-time install covers ✅ 2026-12-01
 - [ ] **UI-8** — Close the gates (CI + Compose stop excusing the SPA)
 - [ ] **UI-9** — Docs (the deferred BACKEND-PLAN Phase 11, plus `CLAUDE.md`)
 
@@ -737,6 +738,79 @@ Row S5, and scope the triage added rather than the backend (SCOPE-DECISIONS §4.
 icons, `apple-mobile-web-app-capable` so the till installs and grants the camera once (iOS 16.4+,
 Safari Website Settings as the documented fallback below that); `qr/scan.ts` moves from
 `stop()`/`start()` to `pause()`/`resume()` between customers.
+
+**As built (2026-12-01).** `@cafe/web` **55 files / 544 tests** (47 `ui` / 469 + 8 `live` / 75), 0
+errors, bundle builds; `@cafe/shared` 85, `@cafe/server` 439; **17 e2e specs in 6 files**, green
+against the rebuilt bundle.
+
+*The camera (`qr/scan.ts`, `Scan`).* The handle gains `pause()` (stop reading and freeze the preview;
+the device stays open) and `resume()`. Neither may throw: html5-qrcode throws from both in the wrong
+state, and from `pause()` even in the right one until the video has shown a frame (its "paused"
+overlay is built on the first `playing`), and the app has no error boundary — so the wrapper checks
+the state and swallows the rest. `stop()` still releases. `Scan` now owns **one camera per visit to
+the screen**: opened the first time it scans, **paused** the moment a lookup answers (synchronously,
+so a read landing before the re-render cannot look the card up twice) and kept paused while a card
+is on screen, **resumed** by "Scan next" / "Scan again" or a lookup that failed, and **released** on
+leaving the screen or when the page is hidden (`ui/common/usePageVisible` — the till locked or
+switched away: the light goes out, and on iOS the capture would not survive it anyway). A camera that
+finishes opening after the screen has moved on — a code typed while the permission prompt was up —
+is released, not paused: it has shown no frame, and it would have sized its scan box from the hidden
+region. Reads are ignored unless the screen is scanning. The camera's region stays mounted in every
+state, hidden outside `scanning`, because html5-qrcode keeps its preview there; a release is chained
+before the next open, because html5-qrcode tears down by clearing that region. `QrScanner` — the
+pairing-era component with its own stop/start camera, unused since UI-0 — is deleted.
+
+**What this does and does not fix.** It ends the camera being released and reopened *within* a
+visit — after every read, a failed lookup, "Scan next", "Scan again". It does **not** keep the camera
+from one served customer to the next: a saved commit returns to the counter (S2), which leaves the
+scan screen and releases the camera (§4.1 step 3), so the next customer opens a new one. That is the
+decision as written — §4.1 makes the one-time setup (install, or Safari's Website Settings) the root
+fix and then releases the camera freely — and it is the setup, not the pause, that keeps that reopen
+from prompting. Keeping one camera across the counter and the scan screen would mean owning it above
+the routes and leaving its light on at the counter, against step 3; not done.
+
+*Install.* `public/manifest.json` (`Ckyka Rewards` / `Ckyka`, `standalone`, relative `start_url` and
+`scope` so any `VITE_BASE` works, forest/cream colours) and `index.html`'s `manifest`, `icon`,
+`apple-touch-icon`, `apple-mobile-web-app-capable` (+ `mobile-web-app-capable`), `-title` and
+`-status-bar-style` (`default`: nothing in the app pads for a translucent bar). The icons are
+**drawn from `LogoMark` itself** by `npm run icons -w @cafe/web` (`dev/icons.ts`, rasterised by the
+e2e suite's Chrome — no new dependency): a cream mark on forest, full-bleed for iOS, inside the
+maskable safe zone so the 512 serves as `any` and `maskable`; plus an SVG favicon. No service worker —
+installing needs none, and an offline cache is not something this app should have.
+`public/404.html`, a GitHub Pages redirect left over from Phase 6, is deleted. The one-time till
+setup — install, or Safari's Website Settings below iOS 16.4, and sign in inside the installed app —
+is in `ops/README.md` → "Setting up the till".
+
+*Tests.* `tests/qr/scan.test.ts` +5 (pause, resume, the wrong-state no-ops, the library's throws
+swallowed). `Scan.test.tsx` +9, on a fake camera that, like the real one, reads nothing while
+paused: a looked-up card pauses the camera and "Scan next" resumes the same one; "Scan again" too;
+leaving releases; a hidden page releases and the camera reopens on return; hidden with a card on
+screen reopens only at the next scan; a camera that opens after the screen moved on is released and
+"Scan next" opens one; one that opens after the staffer left is released; a read landing just after
+a lookup does not look the card up twice; a card found but not read leaves the camera reading. Each
+one that is about this phase's code was run against the code without it and fails.
+`tests/config/install.test.ts` (4: manifest fields, every icon at the size it claims, the
+192/512/maskable set, the `index.html` tags). **`e2e/install.e2e.ts` (2):** Chrome's own
+`Page.getInstallabilityErrors` is empty for the served app and nginx serves every file the manifest
+and tags name; and, on Chrome's fake camera, a till signs in, looks a card up by code, goes to "Scan
+next", looks it up again and commits — **the page opened the camera once** for that visit, held it
+paused while the card was on screen and resumed it, and the commit's return to the counter released
+it. Run against the old screen, the same spec records `['ended', 'live']`: the camera released at the
+first lookup and opened again — the re-prompt S5 is about, reproduced in a browser.
+
+*Not done here.* Nothing has been tried on an iPhone or an Android device: whether iOS keeps the
+installed till's camera grant as the triage expects, and whether an installed app starts with
+Safari's sign-in, are unverified — `ops/README.md` tells the café what to do if it does not. Releasing
+the camera after a stretch of idle time on the scan screen (§4.1 step 3's "after idle") is not built:
+the device locking is the idle release, and any shorter timer is a number nobody has chosen.
+**Open for the maintainer — customers can install it too.** The manifest and the iOS tags cover the
+whole SPA, so a customer who adds their card to the home screen now gets a standalone app where they
+used to get a Safari bookmark. If iOS keeps that app's cookies apart from Safari's, as it has, the
+card binding (an HttpOnly cookie) is not there and the app opens on the welcome screen — recovery by
+email brings the card back, once. Options: accept it and say so; or make only the staff side
+installable (add the manifest and tags on the staff routes only). Needs a decision and a try on an
+iPhone. html5-qrcode's own "Scanner paused" strip can show for a moment on "Scan next" while the
+video restarts; cosmetic, left.
 
 ### UI-8 — Close the gates
 Row X8, and the mechanical definition of finished: `continue-on-error` comes off CI's `web` job,

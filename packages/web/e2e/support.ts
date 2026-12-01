@@ -23,10 +23,18 @@ import type { Actor } from '../src/services/types';
 
 export const baseUrl = (): string => inject('e2eUrl');
 
-export async function launchBrowser(): Promise<Browser> {
+/**
+ * Headless Chrome. With `camera`, it has one: Chrome's fake capture device (a
+ * moving test pattern — nothing in it decodes as a QR) with the permission
+ * prompt answered "allow", which is the till after its one-time setup.
+ */
+export async function launchBrowser(options: { camera?: boolean } = {}): Promise<Browser> {
+  const camera = options.camera
+    ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+    : [];
   return puppeteer.launch({
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    args: ['--no-sandbox', '--disable-setuid-sandbox', ...camera],
   });
 }
 

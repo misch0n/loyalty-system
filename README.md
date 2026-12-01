@@ -19,10 +19,10 @@ working rules for agents in [`CLAUDE.md`](CLAUDE.md); current build status in
 >
 > **`@cafe/web` compiles and builds again (UI-2, 2026-10-04)** — it was deliberately red from
 > Phase 6 until then ([`docs/SCOPE-DECISIONS.md`](docs/SCOPE-DECISIONS.md) §6: the backend was built
-> first and the UI is being rewritten against it). After UI-6 (2026-12-01) it has 0 TypeScript
-> errors, 526 tests in 54 files all passing (46 `ui` files and 8 `live` files that run against a
+> first and the UI is being rewritten against it). After UI-7 (2026-12-01) it has 0 TypeScript
+> errors, 544 tests in 55 files all passing (47 `ui` files and 8 `live` files that run against a
 > real server), and `npm run build -w @cafe/web` produces a bundle. The rewrite continues in
-> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-7, home-screen install, next) against the 37 conflicts in
+> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-8, closing the gates, next) against the 37 conflicts in
 > [`docs/UI-RECONCILIATION.md`](docs/UI-RECONCILIATION.md). UI-3 made registration require name and
 > email, replaced the recovery link with a typed code, reduced the card menu to a single delete, and
 > swapped the identity adapter for `ServerIdentityStore` over `/me`. UI-4 put failures on screen:
@@ -32,7 +32,10 @@ working rules for agents in [`CLAUDE.md`](CLAUDE.md); current build status in
 > `GET /events`, and gave a deleted card and a re-issued code their own screens. UI-6 drove it in a
 > real browser for the first time: a Puppeteer suite against the Compose bundle (15 specs — a stamp
 > landing on an open card from a second device among them), which found an nginx bug that refused
-> every browser write on `:8080`. **Still not shipped:** the SPA's Compose service and CI job are not
+> every browser write on `:8080`. UI-7 made the app installable as a home-screen app — the
+> one-time till setup that keeps the camera from being asked for again — and stopped the till
+> releasing the camera after every read: it is paused while a card is on screen and released on
+> leaving the scan screen (setup: [`ops/README.md`](ops/README.md) → "Setting up the till"). **Still not shipped:** the SPA's Compose service and CI job are not
 > yet gates (UI-8), and nobody has tried it on an iPhone. It runs locally
 > (`docker compose --profile web up -d --build --wait`, then `http://localhost:8080/`), but **there is
 > no deployed demo yet** — the live-demo link went with the Pages workflow.
@@ -137,7 +140,7 @@ flowchart TB
         APP["app/ · LogoGestures · AuthContext · EntryResolver · routes"]
         KIT["components/<Name>/ · Logo · Heading · Button · Field · CupStamps · LoyaltyCard · Qr · Overlay · Toast · PinPad · Slider · Sheet · ContextBanner"]
         SCR["screens/<area>/<Screen>/ · customer · staff · admin · proto"]
-        CMN["common/ · ServicesContext · QrDisplay · QrScanner · useChanges"]
+        CMN["common/ · ServicesContext · QrDisplay · useChanges · usePageVisible"]
         THM["theme/ · tokens.css · base.css · keyframes.css"]
     end
 
@@ -475,13 +478,15 @@ packages/
     │       │   │                  #   _parts/: TopBar/ ScanView/ CustChip/ StateLabel/
     │       │   ├── admin/         # Admin/ (tabbed); _parts/: Stat/ FeedRow/ Alert/ AlertDetail/ ConfirmSheet/
     │       │   │                  #   AccountSheet/ ProgramEdit/
-    │       └── common/            # ServicesContext, QrDisplay, QrScanner, PrivacyNotice
-    ├── dev/                       # jarFetch.ts (cookie-jar fetch for Node), seed.ts (npm run seed:dev)
+    │       └── common/            # ServicesContext, QrDisplay, PrivacyNotice, failure, useChanges, usePageVisible
+    ├── dev/                       # jarFetch.ts (cookie-jar fetch for Node), seed.ts (npm run seed:dev),
+    │                              #   icons.ts (npm run icons — the home-screen icons, drawn from LogoMark)
     ├── tests/                     # Vitest: live/ (service + ApiStore suites against the real server),
     │                              #   adapters, qr, config, ui/app/session, services/Services.test.ts
     ├── e2e/                       # Puppeteer suite, drives the running Compose bundle (npm run e2e)
-    ├── index.html, public/, vite.config.ts, vitest.suites.ts (ui + live projects), vitest.e2e.config.ts, tsconfig*.json
-    └── .env.example               # documents required build-time secrets (stale post-Phase 6 — see STATUS.md)
+    ├── index.html, vite.config.ts, vitest.suites.ts (ui + live projects), vitest.e2e.config.ts, tsconfig*.json
+    ├── public/                    # manifest.json + icons/ — installable as a home-screen app (UI-7)
+    └── .env.example               # the build-time settings (VITE_API_BASE, VITE_BASE, …); nothing secret
 .github/workflows/ci.yml       # contract · server (+Postgres service) · bundle (compose) · web
 ops/                           # backup.sh, restore.sh, smoke.sh, drill.sh, nginx/, README.md
 ```
@@ -570,6 +575,9 @@ Firefox accept `Secure` cookies on `http://localhost`, Safari may not — use Ch
   `E2E_ADMIN_PASSWORD` override). It starts nothing, fails rather than skips without a bundle, and
   deletes the cards and staff accounts it creates. Use a dev or CI bundle, never production
   ([`packages/web/e2e/README.md`](packages/web/e2e/README.md)).
+- **The till on a real device:** install it as a home-screen app (iOS 16.4+), or allow the camera
+  once in Safari's Website Settings — the one-time setup is in [`ops/README.md`](ops/README.md) →
+  "Setting up the till". `npm run icons -w @cafe/web` redraws the icons after a change to the logo.
 - **Backend hot reload, outside Docker:** the opt-in `npm run dev:local -w @cafe/server` and
   `migrate:local` load `packages/server/.env` through `node --env-file`. The plain `dev` / `migrate`
   scripts are unchanged, so CI, the images and remote sandboxes are unaffected.
@@ -602,7 +610,8 @@ flowchart LR
     W --> X["Error and offline states on screen;<br/>unsent commits kept for retry<br/>(UI-4, 2026-10-04)"]:::done
     X --> Y["Card + counter live over GET /events;<br/>quiet re-reads (UI-5, 2026-12-01)"]:::done
     Y --> Z["Base /, env file, e2e on the<br/>Compose bundle (UI-6, 2026-12-01)"]:::done
-    Z --> V["Install, gates, docs<br/>(UI-7 onward)"]:::todo
+    Z --> I7["Installable till; one camera<br/>per scan visit (UI-7, 2026-12-01)"]:::done
+    I7 --> V["Gates, docs<br/>(UI-8 onward)"]:::todo
 
     classDef done fill:#eef,stroke:#5b6cc0;
     classDef cut fill:#eee,stroke:#888,stroke-dasharray:3;

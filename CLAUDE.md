@@ -24,12 +24,12 @@ concrete subagent definitions live in `.claude/agents/`.
 > devices". The branch is **tagged `backend-v1`** (tagged, not merged — SCOPE-DECISIONS §6.6). The
 > **SPA half is done too (UI-2, 2026-10-04)**, **UI-3 (the screens whose behaviour the backend
 > changed) is done, 2026-10-04**, **UI-4 (error and offline states on screen) is done,
-> 2026-10-04**, **UI-5 (liveness: the SSE subscriber) is done, 2026-12-01**, and **UI-6
-> (environment, serving, e2e) is done, 2026-12-01 — UI-7 (camera permission + home-screen install)
-> is next**.
+> 2026-10-04**, **UI-5 (liveness: the SSE subscriber) is done, 2026-12-01**, **UI-6
+> (environment, serving, e2e) is done, 2026-12-01**, and **UI-7 (camera permission + home-screen
+> install) is done, 2026-12-01 — UI-8 (close the gates) is next**.
 >
-> **`@cafe/web` is no longer red (UI-2, 2026-10-04):** 0 TypeScript errors, all 54 test files load
-> and pass (**526 tests = 46 `ui` files / 451 + 8 `live` files / 75**, after UI-5), and
+> **`@cafe/web` is no longer red (UI-2, 2026-10-04):** 0 TypeScript errors, all 55 test files load
+> and pass (**544 tests = 47 `ui` files / 469 + 8 `live` files / 75**, after UI-7), and
 > `npm run build -w @cafe/web` produces a bundle — the first since Phase 6. `@cafe/shared` is
 > 85 tests, `@cafe/server` 439. Services were reshaped to the routes (none writes
 > audit or sends mail; the routes do both). The gate is now **all three suites + their `tsc`**
@@ -44,11 +44,18 @@ concrete subagent definitions live in `.claude/agents/`.
 > `services.background` — a re-read nobody asked for fails silently). **UI-6** drives it in a real
 > browser: `npm run e2e -w @cafe/web` runs Puppeteer against a **running Compose bundle**
 > (`docker compose --profile web up -d --build --wait`; nginx at `:8080`, the admin from the root
-> `.env`) and fails, never skips, without one — 15 specs, green, including a stamp landing on an
-> open card from a second device. Its first run found that nginx forwarded a port-less `Host`, so
-> every browser write on `:8080` was `403 forbidden_origin` (register X9, fixed). The Vitest
+> `.env`) and fails, never skips, without one — 17 specs, green, including a stamp landing on an
+> open card from a second device and (UI-7) a till keeping one camera for a visit to its scan
+> screen. Its first run found that nginx forwarded a port-less `Host`, so every browser write on
+> `:8080` was `403 forbidden_origin` (register X9, fixed). The Vitest
 > workspace file is **`vitest.suites.ts`** — Vitest 2.1 auto-detects `vitest.projects.*` and it was
 > hijacking the e2e config. `npm run seed:dev -w @cafe/web` seeds a running backend.
+> **UI-7** made the app installable (`public/manifest.json`, icons redrawn from `LogoMark` by
+> `npm run icons -w @cafe/web`, the iOS tags) — the one-time setup §4.1 chose as the root fix for
+> the camera re-prompt — and `qr/scan.ts` has `pause()`/`resume()`: `Scan` keeps **one camera per
+> visit**, paused while a card is on screen, released on leaving the screen (which a saved commit
+> does) or a hidden page. Never go back to stopping it per read. Setup: `ops/README.md` → "Setting
+> up the till". Open: customers can install it too (UI-PLAN UI-7 → "Not done here").
 >
 > **⚠ The `## UI` section below still describes deleted things.** UI-0 (done, 2026-09-16) deleted
 > the **Prototype panel and its `DevTrigger`**, the **pairing flow** (`PairingContext`,
@@ -141,7 +148,7 @@ Run it with `docker compose up` (`compose.dev.yml` for development, with mailpit
 
 - **Design system:** `packages/web/src/ui/theme/` — no monolith. Slices: `tokens.css` (design tokens: forest/sage/blush/cream/terra palette, Fraunces/DM Sans/DM Mono fonts, touch targets), `base.css` (reset, `.screen` shell, utilities, `bg-*` gradients, focus-visible ring, reduced-motion, `.card-hint`), `keyframes.css`. All imported once via `packages/web/src/ui/theme/index.css` in `main.tsx`. Do not restore the old `theme.css` / `styles.css` monoliths.
 - **Shared components:** `packages/web/src/ui/components/<Name>/` — one folder per component (`Name.tsx` + `Name.css` + `Name.test.tsx`). Components: Logo, Heading, Button, Field, CupStamps, LoyaltyCard, Qr, Overlay, Toast, Slider, Sheet (+MenuRow +RecoveryLine), ContextBanner. (`WalletButton` went with the wallet seam in UI-0; `PinPad` went with the PIN in UI-2.) No business logic in components.
-- **Structure:** `packages/web/src/ui/app/` — `LogoGestures` (logo tap/long-press handlers; replaces the old Shell), `AuthContext`, `EntryResolver`, `routes.ts`, `session.ts`. `packages/web/src/ui/screens/<area>/<Screen>/` — folder-per-screen (`Screen.tsx` + `Screen.css` + `Screen.test.tsx`); screen-scoped parts live in `_parts/` beside the screen. `packages/web/src/ui/common/` — ServicesContext, QrDisplay, QrScanner, PrivacyNotice, usePager, failure, useRetryCountdown, useChanges, useQuietRetry. (`PairingContext`, `PairDevices` and `storageSnapshot` went with the pairing layer in UI-0; UI-5's `useChanges` owns the SSE connection, per screen.)
+- **Structure:** `packages/web/src/ui/app/` — `LogoGestures` (logo tap/long-press handlers; replaces the old Shell), `AuthContext`, `EntryResolver`, `routes.ts`, `session.ts`. `packages/web/src/ui/screens/<area>/<Screen>/` — folder-per-screen (`Screen.tsx` + `Screen.css` + `Screen.test.tsx`); screen-scoped parts live in `_parts/` beside the screen. `packages/web/src/ui/common/` — ServicesContext, QrDisplay, PrivacyNotice, usePager, failure, useRetryCountdown, useChanges, useQuietRetry, usePageVisible. (`PairingContext`, `PairDevices` and `storageSnapshot` went with the pairing layer in UI-0; UI-5's `useChanges` owns the SSE connection, per screen; `QrScanner`, the pairing scanner, was deleted in UI-7 — the staff `Scan` screen drives `qr/scan.ts` itself.)
 - **`AuthContext`** (`packages/web/src/ui/app/AuthContext.tsx`) manages the staff/admin session: `loginWithPassword` (first sign-in), `logout` (also calls `POST /auth/logout`), a boot-time reconcile against `GET /auth/session` (UI-3 — the client no longer compares epochs), and the remembered `lastUsername` for form prefill. *(`unlock` and the inactivity lock were deleted in UI-2.)* Replaces the old `SessionContext`. Guards use `useAuth` inside each screen — no `RequireAuth` wrapper.
 - **Navigation:** no home dashboard. Recognized customer → `/card/:token` (hub). Unrecognized → `/welcome`. Signed-in staff → `/staff`; signed-in admin → `/admin` (home is **role-aware** in `EntryResolver`). Entry resolved by `EntryResolver` at `/`. Logo gestures (`LogoGestures`): **tap → home**; long-press (≥600ms) → staff/admin sign-in — the only two gestures, now that UI-0 deleted the hidden `DevTrigger` and the panel behind it. Visually-hidden keyboard path to sign-in. **No global "Staff sign-in" subtitle** in the layout.
 - **Staff/admin auth:** accounts carry **name + username + password** (the PIN, `Unlock` and the idle re-auth were deleted in UI-2). Sign-in is **username/password** (`Login`); "Remember this device" keeps the login for 30 days, until sign-out. A non-remembered device prefills the last username. `name` is the display/attribution label (staff panel "on shift", admin activity log); it falls back to `username` when absent.

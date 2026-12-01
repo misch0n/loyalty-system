@@ -20,20 +20,21 @@
 > **So everything below describes a prototype that has been dismantled, not a shipping one — and
 > much of it is now stale.** The adapters are gone, and the screens that used them were deleted in
 > UI-0 and UI-2. `@cafe/web` (the SPA, physically moved to `packages/web/` in Phase 10) **was red on
-> purpose from Phase 6 until UI-2 (2026-10-04) and is not any more**: 0 TypeScript errors, **all 54
-> test files load and pass (526 tests = 46 `ui` files / 451 + 8 `live` files / 75, after UI-5)**, and
+> purpose from Phase 6 until UI-2 (2026-10-04) and is not any more**: 0 TypeScript errors, **all 55
+> test files load and pass (544 tests = 47 `ui` files / 469 + 8 `live` files / 75, after UI-7)**, and
 > `npm run build -w @cafe/web` produces a bundle. It was 9 of 47 files not loading until UI-0, 6 of 44
 > until UI-2 (the six `tests/services/` suites that ran on `IndexedDbStore`; UI-2 rebuilt them as
 > `tests/live/*` against the real server). The release gate is now **all three suites + their `tsc`**
 > — `@cafe/shared`, `@cafe/server` and `@cafe/web` — though CI's `web` job stays `continue-on-error`
 > until UI-8. Green is not "works": error and offline states are on screen as of UI-4, the card and
 > the counter refresh live as of UI-5, and as of UI-6 a Puppeteer suite drives the SPA in a real
-> browser against the running Compose bundle (15 specs, green) — but nobody has tried it on an iPhone,
-> and the SPA's Compose service and CI job are not gates yet (UI-8).
+> browser against the running Compose bundle (17 specs after UI-7, green), and as of UI-7 the till
+> installs as a home-screen app and keeps one camera per visit to its scan screen — but nobody has tried
+> it on an iPhone, and the SPA's Compose service and CI job are not gates yet (UI-8).
 >
 > **▶ Active initiative — the UI pass.** The backend is **complete**;
 > [`UI-PLAN.md`](UI-PLAN.md) is the live plan and [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md)
-> its specification. **UI-0 through UI-6 are done (UI-6, environment + e2e on the bundle: 2026-12-01); UI-7 — camera permission + home-screen install — is next.** **Every blocking decision
+> its specification. **UI-0 through UI-7 are done (UI-7, camera permission + home-screen install: 2026-12-01); UI-8 — closing the gates — is next.** **Every blocking decision
 > was answered on 2026-10-03** — notably that the staff device is a shared till and **the PIN and the
 > idle lock are removed**. The server + port half, **UI-1b, landed 2026-10-04** (branch tagged
 > `backend-v1`; [`SCOPE-DECISIONS.md`](SCOPE-DECISIONS.md) §6.3–§6.7), and the **SPA half landed in
@@ -71,7 +72,41 @@
 > **"Staff integrity & observability acceptance (E9)"** table below and phase-by-phase record in
 > [`INTEGRITY-PLAN.md`](INTEGRITY-PLAN.md).
 
-**Last updated:** 2026-12-01 (**UI pass — UI-6: environment, serving, e2e**
+**Last updated:** 2026-12-01 (**UI pass — UI-7: camera permission + home-screen install**
+(branch `claude/backend-implementation-2kqb08`)). **Verification (2026-12-01, Node 22, full gate):**
+`@cafe/shared` 85 and `@cafe/server` 439 (unchanged); `@cafe/web` **55 files / 544 tests** (47 `ui` /
+469 + 8 `live` / 75); 0 TypeScript errors in all three; the bundle builds; **`npm run e2e -w @cafe/web`:
+17 specs in 6 files, green** against the bundle rebuilt from this branch.
+**The camera (register S5).** `qr/scan.ts`'s handle gains `pause()` / `resume()` (no-ops in the wrong
+state). `Scan` keeps **one camera per visit to the screen**: paused when a customer is resolved,
+resumed by "Scan next" / "Scan again", released on leaving the screen or when the page is hidden
+(new `ui/common/usePageVisible`). A lookup pauses it the moment it answers, a camera that finishes
+opening after the screen moved on is released, and neither `pause()` nor `resume()` can throw into
+React (html5-qrcode throws from `pause()` until the video's first frame). The camera's region stays
+mounted (hidden) in every state, since html5-qrcode keeps its preview there. **What it does not do:**
+a saved commit returns to the counter (S2), leaving the screen, so each customer served to the end
+still opens the camera afresh — by §4.1's design, which makes the one-time setup (install, or Safari's
+Website Settings) the root fix and then releases the camera freely. The unused pairing-era
+`QrScanner` is deleted.
+**Install.** `public/manifest.json` (`Ckyka Rewards`, standalone, relative URLs), icons **drawn from
+`LogoMark`** by `npm run icons -w @cafe/web` (`dev/icons.ts`; 180/192/512 PNG + an SVG favicon), and
+the iOS tags in `index.html`. No service worker. `public/404.html` (a GitHub Pages leftover) is
+deleted. The one-time till setup — install (iOS 16.4+), or Safari Website Settings → Camera → Allow,
+then sign in inside the app — is in `ops/README.md` → "Setting up the till".
+**Tests.** +5 wrapper, +9 `Scan` (each one about this phase's code fails without it), +4
+`tests/config/install.test.ts`; **`e2e/install.e2e.ts`**: Chrome's `Page.getInstallabilityErrors` is
+empty for the served app, and on Chrome's fake camera a till opens its camera **once** for a lookup,
+"Scan next" and a second lookup, and releases it when the commit returns to the counter — the old
+screen, run through the same spec, opened it twice. A review caught a crash (pausing a camera that had
+not shown a frame) and a double lookup before commit; both fixed and tested.
+**Known gaps this leaves (UI-8 and later):** nothing tried on an iPhone or Android device — whether
+iOS keeps the installed till's camera grant, and whether an installed app starts signed in, are
+unverified; **customers can install the app too**, and if iOS keeps an installed app's cookies apart
+from Safari's their card is not remembered there (recovery by email brings it back) — a decision for
+the maintainer, in UI-PLAN UI-7; no idle timer releases the camera on an unattended scan screen (the
+device's own lock does); the e2e is still not in CI (UI-8).
+
+**Prior:** 2026-12-01 (**UI pass — UI-6: environment, serving, e2e**
 (branch `claude/backend-implementation-2kqb08`)). **Verification (2026-12-01, Node 22):** full gate
 unchanged — `@cafe/shared` 85, `@cafe/server` 439, `@cafe/web` **54 files / 526 tests** (46 `ui` / 451
 + 8 `live` / 75), 0 TypeScript errors in all three, the bundle builds (now at base `/`) — and **`npm run
@@ -972,8 +1007,9 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
   against a running backend (see "Last updated" for the variables).
 - **Puppeteer e2e suite** (`packages/web/e2e/`, `npm run e2e -w @cafe/web`) drives a **running Compose
   bundle** in headless Chrome (UI-6): welcome, register → card → remembered → deleted, staff sign-in,
-  two devices (a stamp landing on an open card; an admin's deletion reaching it), and the reference
-  bug-list regressions — 15 specs, green. Needs `docker compose --profile web up -d --build --wait`
+  two devices (a stamp landing on an open card; an admin's deletion reaching it), the reference
+  bug-list regressions, and (UI-7) Chrome's installability check plus a till that keeps one fake
+  camera for a visit to the scan screen — 17 specs, green. Needs `docker compose --profile web up -d --build --wait`
   first; fails, never skips, without it. Not in CI until UI-8.
 - CI: `.github/workflows/ci.yml` (Phase 9) — four jobs. `contract` (`@cafe/shared`), `server`
   (the release gate against a Postgres service container, plus a check that the suite still
@@ -1025,7 +1061,7 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
 | Domain unit-tested; file tree matches SPEC §12 | ✅ (new UI layout diverges from SPEC §12 — see divergences g, k) | `packages/shared/tests/`, `packages/web/tests/`, domain + services match |
 | Adapters/services tested (regression cover) | ✅ — services and `ApiStore` run **against the real server and a test Postgres** (the `live` Vitest project; no fake store, P6), adapters' request/route mapping against a `fetch` double | `packages/web/tests/live/*` (75 tests, incl. the change feed on `GET /events`), `packages/web/tests/adapters/*`, `packages/web/tests/qr/*`, `packages/shared/tests/alerts.test.ts` |
 | Co-located component/screen tests (Vitest, jsdom) | ✅ | `packages/web/src/ui/components/**/*.test.tsx`, `packages/web/src/ui/screens/**/*.test.tsx` — included via `vite.config.ts` `test.include` |
-| Browser-level end-to-end smoke | ✅ **runs against the Compose bundle** (UI-6) — 15 specs green, including two devices: a stamp landing on an open card, and an admin's deletion reaching it; not yet in CI (UI-8) | `packages/web/e2e/*.e2e.ts` (Puppeteer, headless Chrome) via `npm run e2e` — welcome/card/staff/regression (`prototype.e2e.ts` deleted in UI-0 with the panel it drove) |
+| Browser-level end-to-end smoke | ✅ **runs against the Compose bundle** (UI-6) — 17 specs green, including two devices: a stamp landing on an open card, and an admin's deletion reaching it; and (UI-7) Chrome's installability check and a till holding one camera across a visit to the scan screen; not yet in CI (UI-8) | `packages/web/e2e/*.e2e.ts` (Puppeteer, headless Chrome) via `npm run e2e` — welcome/card/staff/live/install/regression (`prototype.e2e.ts` deleted in UI-0 with the panel it drove) |
 | **B1** Device persistence — remember/forget exactly one card; no auto-save on view; registration toggle | ✅ | `ui/screens/customer/Card/Card.tsx`, `ui/screens/customer/Register/Register.tsx` |
 | **B2** Card QR encodes card-page URL; `tokenFromCardScan()` extracts token; bare tokens still accepted | ✅ | `qr/encode.ts` (`cardPayload`, `tokenFromCardScan`), `ui/screens/staff/Scan/Scan.tsx` |
 | **B3** Recovery-tier disclosure at signup | ✅ | `ui/screens/customer/Register/Register.tsx` |
@@ -1481,7 +1517,13 @@ without a bundle. Catches what no unit or `live` test can: its first run found t
   acquired **once per scan-screen visit and kept warm** (pause/resume between
   customers via `qr/scan.ts`) so iOS Safari doesn't re-prompt for permission on
   every scan. Cross-*page-load* persistence is a browser/OS setting (iOS: set the
-  site's Camera permission to "Allow") — the page can't force it.
+  site's Camera permission to "Allow") — the page can't force it. *(Until UI-7 this
+  line described an intent, not the code — `qr/scan.ts` stopped the camera on every
+  decode. **True since UI-7 (2026-12-01)** for one visit to the scan screen; a
+  saved commit returns to the counter and releases it, so each customer served to
+  the end opens it afresh. What keeps that from prompting is the one-time setup:
+  the till installs as a home-screen app (iOS 16.4+), or Safari's Website Settings
+  allow the camera — `ops/README.md` → "Setting up the till". Untried on a device.)*
 - **Reward-notification opt-out** is not yet surfaced in the UI. Email is sent
   whenever the customer has an address on file.
 - **Two-device TURN-relayed verification on cellular** is implemented but can only
@@ -1502,10 +1544,12 @@ without a bundle. Catches what no unit or `live` test can: its first run found t
   the server (UI-1b) and the SPA (UI-2) — both are now a plain confirmation with no credential
   (`ConfirmSheet`; `ProgramEdit`'s Save). Per-row staff mutations are still un-gated, and "set PIN"
   no longer exists.
-- **Known SPA gaps after UI-6 (UI-7 onward):** "Reset password" still uses `window.prompt` and
+- **Known SPA gaps after UI-7 (UI-8 onward):** "Reset password" still uses `window.prompt` and
   admin Delete `window.confirm`; a device with a live cookie but nothing persisted is not adopted at
   boot; the `card` (re-issue) path is reachable only from the API; the e2e suite is not in CI (UI-8)
-  and drives only Chrome. *(Closed by UI-6: the e2e runs, against the Compose bundle.)*
+  and drives only Chrome; the installed till has not been tried on an iPhone. *(Closed by UI-7: the
+  camera is paused, not released, within a visit to the scan screen, and the app is installable. Closed by UI-6: the
+  e2e runs, against the Compose bundle.)*
   *(Closed by UI-5: live refresh on `Card` and `Panel` over `GET /events` (X6), background re-reads
   that stay silent (X2) — and `Card`'s refresh-failure banner, retired rather than triggered. Closed by UI-4: error and offline states on screen — S3 and X2's
   local halves — and the rate-limit countdowns, including the recovery one; per-screen error mapping is
@@ -1553,7 +1597,10 @@ without a bundle. Catches what no unit or `live` test can: its first run found t
   + a `styles` array + a custom marker rendering the `LogoMark`). Decision
   (2026-06-24): keep the keyless embed for now; do the custom style + token pin
   when we migrate to Maps JS.
-- **iOS home-screen `localStorage` durability (under investigation).** On a
+- **iOS home-screen `localStorage` durability (under investigation).** *(Prototype-era; moot
+  for `localStorage` since UI-3 put the card binding in a server-set HttpOnly cookie. UI-7 makes the
+  app installable on purpose, so the open question is now whether an installed iOS app keeps that
+  cookie — untried on a device; see `ops/README.md` → "Setting up the till".)* On a
   device that "Add to Home Screen"s the app, recognition (the customer token in
   `localStorage`) appears to not survive a reload, while a normal Safari tab keeps
   it. iOS treats the home-screen web app as a separate, more aggressively-purged
