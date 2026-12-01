@@ -20,18 +20,19 @@
 > **So everything below describes a prototype that has been dismantled, not a shipping one — and
 > much of it is now stale.** The adapters are gone, and the screens that used them were deleted in
 > UI-0 and UI-2. `@cafe/web` (the SPA, physically moved to `packages/web/` in Phase 10) **was red on
-> purpose from Phase 6 until UI-2 (2026-10-04) and is not any more**: 0 TypeScript errors, **all 51
-> test files load and pass (472 tests = 44 `ui` files / 405 + 7 `live` files / 67, after UI-4)**, and
+> purpose from Phase 6 until UI-2 (2026-10-04) and is not any more**: 0 TypeScript errors, **all 54
+> test files load and pass (526 tests = 46 `ui` files / 451 + 8 `live` files / 75, after UI-5)**, and
 > `npm run build -w @cafe/web` produces a bundle. It was 9 of 47 files not loading until UI-0, 6 of 44
 > until UI-2 (the six `tests/services/` suites that ran on `IndexedDbStore`; UI-2 rebuilt them as
 > `tests/live/*` against the real server). The release gate is now **all three suites + their `tsc`**
 > — `@cafe/shared`, `@cafe/server` and `@cafe/web` — though CI's `web` job stays `continue-on-error`
-> until UI-8. Green is not "works": error and offline states are on screen as of UI-4, but nothing
-> refreshes live (UI-5) and nobody has driven the SPA against the real server through a browser (UI-6).
+> until UI-8. Green is not "works": error and offline states are on screen as of UI-4 and the card and
+> the counter refresh live as of UI-5, but nobody has driven the SPA against the real server through a
+> browser (UI-6).
 >
 > **▶ Active initiative — the UI pass.** The backend is **complete**;
 > [`UI-PLAN.md`](UI-PLAN.md) is the live plan and [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md)
-> its specification. **UI-0, UI-1, UI-1b, UI-2, UI-3 and UI-4 are done (UI-4: 2026-10-04); UI-5 — liveness (SSE) — is next.** **Every blocking decision
+> its specification. **UI-0 through UI-5 are done (UI-5, liveness: 2026-12-01); UI-6 — environment, serving, e2e — is next.** **Every blocking decision
 > was answered on 2026-10-03** — notably that the staff device is a shared till and **the PIN and the
 > idle lock are removed**. The server + port half, **UI-1b, landed 2026-10-04** (branch tagged
 > `backend-v1`; [`SCOPE-DECISIONS.md`](SCOPE-DECISIONS.md) §6.3–§6.7), and the **SPA half landed in
@@ -69,7 +70,60 @@
 > **"Staff integrity & observability acceptance (E9)"** table below and phase-by-phase record in
 > [`INTEGRITY-PLAN.md`](INTEGRITY-PLAN.md).
 
-**Last updated:** 2026-10-04 (**UI pass — UI-4: error and offline states on screen**
+**Last updated:** 2026-12-01 (**UI pass — UI-5: liveness, the SSE subscriber**
+(branch `claude/backend-implementation-2kqb08`)). **Verification (2026-12-01, Node 22, full gate):**
+`@cafe/shared` **7 files / 85 tests** and `@cafe/server` **439** (both unchanged, green); `@cafe/web`
+**54 files / 526 tests** = **46 `ui` files / 451 tests + 8 `live` files / 75 tests** (was 51 / 472 =
+44 / 405 + 7 / 67); 0 TypeScript errors in all three; `npm run build -w @cafe/web` produces a bundle.
+**What owns the connection (X6 a).** A hook, not a provider: `ui/common/useChanges(subject, onSignal)`
+opens `services.changes` while a screen that knows a session exists is mounted — `Card` once its first
+load has bound the phone, `Panel` behind the staff guard — and closes it on unmount. `subject` is a
+lifetime key that never leaves the device (the server derives a stream's subjects from the session).
+There is no `dataVersion`; screens react to the signal.
+**The adapter.** `adapters/http/ChangeFeed.ts` — `EventSourceChangeFeed` (types re-exported by
+`services/changes.ts`). Signals: `change` (a parsed `changed`; `parseChange` accepts only the server's
+shape) and `resync` (on every `hello`, an unparseable `changed`, and a refused stream). It retries a
+refused stream with backoff — 3 s doubling to 60 s, reset by a `hello` — because `EventSource` gives up
+on any non-2xx, including nginx's 502 while the API restarts; and it is open only while the page is
+visible (closed on `hidden`, reopened on `visible`), so a pocketed phone holds no dead socket against
+the session's three streams and re-reads on return. `createServices` takes an `eventSource` factory;
+the live harness passes a fetch-based one over its cookie jar (`tests/live/eventSource.ts`).
+**Background reads (X2).** `ApiClient.background()` — the same client, sharing its subscribers, whose
+failures reach them only if they are **session** failures: a re-read nobody asked for raises no banner
+and reports nothing locally, but a session that ended still routes to sign-in. `services.background`
+carries only `loyalty.getState`, `identity.get`, `audit.list` and `customers.getById`.
+**Card.** `commit` / `ledger` / `card` / `resync` → a quiet `getState(customerId)`; overlapping re-reads
+are numbered and only one newer than the last to land may land; failures are silent and keep the card,
+with one quiet second try 5 s later (`ui/common/useQuietRetry.ts`). A re-read with a different token =
+**re-issued**: the page moves to `/card/<new>` with the state it already holds (no second load) and "Your
+card has a new code. The old one won't scan any more…". `deleted` → a terminal **"This card has been
+deleted"** state (Create a card) — and so does a re-read that answers a **tombstone** (`status:
+'deleted'`, token `''`), which is how a phone that was not listening learns of an admin's deletion (that
+deletion leaves the phone's session alive, and `GET /customers/:id/state` answers the tombstone 200). A
+re-read answered `not_found` asks `GET /me`: another card → go there; none → "We couldn't find this card"
+(a binding can end without the card going anywhere). Terminal states wait while the card menu is open
+(the phone deleting its own card; the menu goes to welcome).
+**UI-4's "showing your card as last seen" banner is retired** — its only trigger was an SSE re-read,
+which X2 settles stays silent.
+**Panel.** `activity` / `resync` → a quiet re-read of "your last hour", with the same one quiet second try
+(none after a session failure); a success clears an earlier load error; a slow first load never replaces a fresher re-read. "Sign out all devices" now reaches an idle
+till: the server ends the stream, the refused reconnect is a `resync`, its re-read answers `signed_out`.
+**Tests.** `tests/adapters/ChangeFeed.test.ts` (15), `ApiClient.test.ts` +7, `Services.test.ts` +2 (the
+background reads really are the quiet client), `tests/ui/common/useChanges.test.tsx` (5), `Card` 18 → 28
+and `Panel` 7 → 14 on `tests/helpers/fakeChanges.ts`, and **`tests/live/ChangeFeed.test.ts` (8)** against
+the real `GET /events` (commit → phone + till and not a bystander; re-issue → `card` + new token;
+self-delete → `deleted` then a refusal; a missed admin deletion → a 200 tombstone; anonymous → refused;
+sign-out-all → refusal + `signed_out`). **Review:** an independent pass before commit found a tombstone
+read as a re-issue (fixed above) and four smaller points (no retry after a silent failure, a loud reload
+after a re-issue, "deleted" claimed on an ambiguous `/me`, two test gaps) — all fixed.
+**Register rows done in UI-5:** X6, X7 (as settled), X2's background half.
+**Known gaps this leaves (UI-6 and later):** nothing in the SPA calls `reissue` / `correct` /
+`recordConsent`, so the `card` path is reachable only from the API; `Admin` and `Scan` do not listen
+(X7); `AccountSheet` still uses `window.prompt` / `window.confirm`; a device with a live cookie but
+nothing persisted is not adopted at boot; nobody has watched a stamp land on a real phone, and `e2e/`
+does not run (UI-6).
+
+**Prior:** 2026-10-04 (**UI pass — UI-4: error and offline states on screen**
 (branch `claude/backend-implementation-2kqb08`)). **Verification
 (2026-10-04, Node 22, full gate re-run after the review fixes):** `@cafe/shared` **7 files / 85 tests** and `@cafe/server`
 **439** (both unchanged, green); `@cafe/web` **51 files / 472 tests** = **44 `ui` files / 405 tests + 7
@@ -343,7 +397,8 @@ with the panel they drove; the rest of `e2e/` is UI-6's. **Two things deliberate
 port and the server's schema for no UI gain, register row **P2**), and `domain/insights.ts`, which
 the admin surface no longer reads but the server's activity route does. **One capability lost until
 UI-5:** `Card` and `Panel` refetched on the pairing `dataVersion`, which went with the pairing layer,
-so both now load once per visit — the SSE subscriber restores live refresh. **Verification:**
+so both now load once per visit — the SSE subscriber restores live refresh *(restored in UI-5,
+2026-12-01)*. **Verification:**
 `@cafe/web` **39 → 14 TypeScript errors** exactly as UI-PLAN predicted, all 14 now in `services/` or
 `tests/helpers/` (UI-2's), and its failing test files **9 → 6** — the six `tests/services/` suites
 that still build on the deleted `IndexedDbStore`; `Card`, `EnlargedQr` and `Panel` load and pass
@@ -866,10 +921,10 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
   `IndexedDbStore`, the suite's former second adapter; the `@cafe/conformance` alias is gone.
 - **`@cafe/web` compiles and its suite is green (UI-2, 2026-10-04)** — it was red on purpose from
   Phase 6 until then (9 of 47 test files not loading and 39 `tsc` errors before UI-0; 6 of 44 and 15
-  before UI-2). Now (after UI-4): **0 `tsc` errors, 51 test files, 472 tests, all loading and passing**,
+  before UI-2). Now (after UI-5): **0 `tsc` errors, 54 test files, 526 tests, all loading and passing**,
   and `npm run build -w @cafe/web` produces a bundle. Two Vitest projects (`packages/web/vitest.projects.ts`):
-  **`ui`** — 44 jsdom files, 405 tests, no server needed (`npx vitest --project ui`) — and **`live`** — 7 node
-  files, 67 tests, run against the real server and a test Postgres (`tests/live/`). **`npm test -w
+  **`ui`** — 46 jsdom files, 451 tests, no server needed (`npx vitest --project ui`) — and **`live`** — 8 node
+  files, 75 tests, run against the real server and a test Postgres (`tests/live/`). **`npm test -w
   @cafe/web` therefore needs Postgres, fails rather than skips without one, and needs Node 22.**
   **`@cafe/shared` — 85 tests in 7 files** (73 before UI-3), green independently (the six domain suites, moved out of the SPA's
   run in Phase 10). **`@cafe/server`: 439 tests** pass (390 at Phase 10, 442 after Phase 8, 439 after
@@ -932,9 +987,9 @@ tests**, tsc + build all green. Prior — **Rewards-as-objects — Phase 2 (stor
 | WalletProvider seam; OS-detected wallet button inside enlarged-QR overlay; links to walletwallet.dev pre-generated passes | ❌ **removed** — the port and both adapters went in the triage (SCOPE-DECISIONS §1); UI-0 removed the button, `WalletButton` and `EnlargedQr`'s pass resolution. The web card is the only card |
 | Storage behind `DataStore`; Email behind `Mailer`; Identity behind `IdentityStore` — **three** ports, not five | ✅ | `packages/shared/src/ports/`, `packages/web/src/adapters/`, `services/Services.ts`. `Transport` and `WalletProvider` are deleted; the "swap = no UI/service change" promise was revoked on 2026-09-16 (SCOPE-DECISIONS §6) |
 | Two-device demo over PeerJS + TURN (real cross-device, not simulated) | ❌ **removed** — the `Transport` port and PeerJS went in Phase 6; devices meet on the server |
-| Device pairing — one till hosts many customers; live DataStore sync across all devices | ❌ **removed** — `adapters/sync/` went in Phase 6 and UI-0 deleted the last screens (`PairingContext`, `PairDevices`, `/pair`, `storageSnapshot`). The server coordinates state centrally and `GET /events` (SSE) carries liveness; the client subscriber is UI-5. Historical shape: | ~~`adapters/sync/`, `ui/common/PairingContext.tsx`, `ui/common/PairDevices.tsx` — all devices host by default; scanning a till's QR makes the scanning device a customer (**no device is auto-routed to staff** — every joiner lands on `/welcome`); a paired client also exposes the till's id (`joinedHostId`) so it can show the **host's QR** and the network can grow from any device; pairing is a reversible overlay — join **snapshots** the device's storage and starts fresh, unpair (voluntary **or** host-forced, with a "till disconnected" toast) **restores** it; unpair signals all peers and each resumes hosting |
+| Device pairing — one till hosts many customers; live DataStore sync across all devices | ❌ **removed** — `adapters/sync/` went in Phase 6 and UI-0 deleted the last screens (`PairingContext`, `PairDevices`, `/pair`, `storageSnapshot`). The server coordinates state centrally and `GET /events` (SSE) carries liveness; the client subscriber landed in UI-5 (`EventSourceChangeFeed` + `useChanges`; `Card` and `Panel` re-read on its signals). Historical shape: | ~~`adapters/sync/`, `ui/common/PairingContext.tsx`, `ui/common/PairDevices.tsx` — all devices host by default; scanning a till's QR makes the scanning device a customer (**no device is auto-routed to staff** — every joiner lands on `/welcome`); a paired client also exposes the till's id (`joinedHostId`) so it can show the **host's QR** and the network can grow from any device; pairing is a reversible overlay — join **snapshots** the device's storage and starts fresh, unpair (voluntary **or** host-forced, with a "till disconnected" toast) **restores** it; unpair signals all peers and each resumes hosting |
 | Domain unit-tested; file tree matches SPEC §12 | ✅ (new UI layout diverges from SPEC §12 — see divergences g, k) | `packages/shared/tests/`, `packages/web/tests/`, domain + services match |
-| Adapters/services tested (regression cover) | ✅ — services and `ApiStore` run **against the real server and a test Postgres** (the `live` Vitest project; no fake store, P6), adapters' request/route mapping against a `fetch` double | `packages/web/tests/live/*` (67 tests), `packages/web/tests/adapters/*`, `packages/web/tests/qr/*`, `packages/shared/tests/alerts.test.ts` |
+| Adapters/services tested (regression cover) | ✅ — services and `ApiStore` run **against the real server and a test Postgres** (the `live` Vitest project; no fake store, P6), adapters' request/route mapping against a `fetch` double | `packages/web/tests/live/*` (75 tests, incl. the change feed on `GET /events`), `packages/web/tests/adapters/*`, `packages/web/tests/qr/*`, `packages/shared/tests/alerts.test.ts` |
 | Co-located component/screen tests (Vitest, jsdom) | ✅ | `packages/web/src/ui/components/**/*.test.tsx`, `packages/web/src/ui/screens/**/*.test.tsx` — included via `vite.config.ts` `test.include` |
 | Browser-level end-to-end smoke | ⚠️ **not running** — the suite still builds against the deleted Pages target; UI-6 repoints it at the Compose bundle | `packages/web/e2e/*.e2e.ts` (Puppeteer, headless Chrome) via `npm run e2e` — welcome/card/staff/regression (`prototype.e2e.ts` deleted in UI-0 with the panel it drove) |
 | **B1** Device persistence — remember/forget exactly one card; no auto-save on view; registration toggle | ✅ | `ui/screens/customer/Card/Card.tsx`, `ui/screens/customer/Register/Register.tsx` |
@@ -1200,11 +1255,11 @@ actions).
 Three separate suites since Phase 10 split the repo into packages — there is no longer a single
 `npm test`. `npm test -w @cafe/shared` runs **85 tests in 7 files** (UI-3; it was 73 — new `config.test.ts`,
 rewritten `validation.test.ts`; green, independent of the SPA).
-`npm test -w @cafe/web` runs **472 tests in 51 files, none failing to load** (UI-4, 2026-10-04; it was
-360 in 47 after UI-3, 310 in 44 after UI-2, 257 passing in 40 of 46 loading files before UI-2, 180 in 38 of 44 before UI-1,
+`npm test -w @cafe/web` runs **526 tests in 54 files, none failing to load** (UI-5, 2026-12-01; it was
+472 in 51 after UI-4, 360 in 47 after UI-3, 310 in 44 after UI-2, 257 passing in 40 of 46 loading files before UI-2, 180 in 38 of 44 before UI-1,
 and 189 in 38 of 47 before UI-0) as two Vitest projects defined in `packages/web/vitest.projects.ts`:
-**`ui`** — 44 jsdom files / 405 tests (UI-4 added `tests/ui/common/failure.test.tsx` and the new failure-state cases), including the co-located `packages/web/src/ui/**/*.test.tsx` —
-and **`live`** — 7 node files in `packages/web/tests/live/`, 67 tests, run against the real server and a test Postgres. The
+**`ui`** — 46 jsdom files / 451 tests (UI-4 added `tests/ui/common/failure.test.tsx` and the failure-state cases; UI-5 `tests/adapters/ChangeFeed.test.ts`, `tests/ui/common/useChanges.test.tsx` and the liveness cases), including the co-located `packages/web/src/ui/**/*.test.tsx` —
+and **`live`** — 8 node files in `packages/web/tests/live/`, 75 tests (UI-5 added `ChangeFeed.test.ts`, which streams `GET /events` through `tests/live/eventSource.ts`), run against the real server and a test Postgres. The
 `live` project **needs a database and fails, never skips, without one**; its `pretest` rebuilds the
 server's `dist/`. Under Node 25 the `ui` project breaks (built-in `localStorage` shadows jsdom's) —
 use Node 22. `npm test -w @cafe/server` runs **439 server tests** against a real Postgres.
@@ -1412,11 +1467,11 @@ unit tests cannot.
   the server (UI-1b) and the SPA (UI-2) — both are now a plain confirmation with no credential
   (`ConfirmSheet`; `ProgramEdit`'s Save). Per-row staff mutations are still un-gated, and "set PIN"
   no longer exists.
-- **Known SPA gaps after UI-4 (UI-5 onward):** background (SSE-triggered) failures staying silent is
-  UI-5's (X2); `Card` and `Panel` load once per visit until UI-5's SSE subscriber, and `Card`'s
-  refresh-failure banner has no trigger until then; "Reset password" still uses `window.prompt` and
+- **Known SPA gaps after UI-5 (UI-6 onward):** "Reset password" still uses `window.prompt` and
   admin Delete `window.confirm`; a device with a live cookie but nothing persisted is not adopted at
-  boot; `e2e/` does not run (UI-6). *(Closed by UI-4: error and offline states on screen — S3 and X2's
+  boot; the `card` (re-issue) path is reachable only from the API; `e2e/` does not run (UI-6).
+  *(Closed by UI-5: live refresh on `Card` and `Panel` over `GET /events` (X6), background re-reads
+  that stay silent (X2) — and `Card`'s refresh-failure banner, retired rather than triggered. Closed by UI-4: error and offline states on screen — S3 and X2's
   local halves — and the rate-limit countdowns, including the recovery one; per-screen error mapping is
   consolidated on `ui/common/failure.ts`. Closed by UI-3: the recovery code-entry screen (C2),
   `Register`'s optional name/email and `email_in_use` (C1) and the boot reconcile (X1).)*
@@ -1567,7 +1622,8 @@ d. **No server-side session for identity.** `IdentityStore` uses `localStorage`
 e. **Device pairing is a prototype-only construct — and is now fully deleted.** Phase 6 removed
    `adapters/sync/`; **UI-0 removed the last screens** (`PairingContext`, `PairDevices`, the
    `/pair` route, `storageSnapshot`), so every step of the switch checklist above is done except
-   the liveness replacement, which is UI-5's `EventSource` on `GET /events`. The rest of this
+   the liveness replacement, which is UI-5's `EventSource` on `GET /events` (built 2026-12-01:
+   `adapters/http/ChangeFeed.ts` + `ui/common/useChanges.ts`). The rest of this
    divergence is the historical record. `adapters/sync/` uses PeerJS
    to let the till act as a temporary server for many customer devices'
    `DataStore`s simultaneously. `PeerJsLink.ts` now exports `ConnLink` (single

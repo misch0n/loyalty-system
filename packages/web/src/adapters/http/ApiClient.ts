@@ -24,7 +24,7 @@
  * answer from the server — any answer, a 404 included — lowers it again.
  */
 
-import { ApiError, classifyResponse } from './ApiError';
+import { ApiError, classifyResponse, failureScope } from './ApiError';
 
 /** The script-readable half of the double-submit pair. */
 export const CSRF_COOKIE = 'cafe_csrf';
@@ -62,19 +62,40 @@ export interface ApiClientOptions {
 }
 
 export class ApiClient implements ApiEvents {
-  private readonly listeners = new Set<ApiListener>();
+  private readonly listeners: Set<ApiListener>;
+  private readonly quiet: boolean;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly readCsrfToken: () => string | null;
   private readonly timeoutMs: number;
 
-  constructor(options: ApiClientOptions) {
+  /** `shared` is {@link ApiClient.background}'s: the parent's listeners, and quiet. */
+  constructor(
+    private readonly options: ApiClientOptions,
+    shared?: { listeners: Set<ApiListener> },
+  ) {
+    this.listeners = shared?.listeners ?? new Set<ApiListener>();
+    this.quiet = shared !== undefined;
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     // Bound late, not captured: a test that stubs the global after construction
     // still gets its stub.
     this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.readCsrfToken = options.readCsrfToken ?? readCookie(CSRF_COOKIE);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  /**
+   * The same client for calls nobody asked for — the re-read an `/events`
+   * signal triggers (UI-5, X2: "background failures stay silent").
+   *
+   * Its failures reach the subscribers only when they are **session** failures:
+   * a session that ended has ended whoever asked, and the till must still go to
+   * sign-in. A connectivity failure does not raise the banner — nobody is
+   * waiting on the answer, and a banner raised by a call nobody made would stay
+   * up until somebody made one. A `reachable` answer still lowers it.
+   */
+  background(): ApiClient {
+    return new ApiClient(this.options, { listeners: this.listeners });
   }
 
   subscribe(listener: ApiListener): () => void {
@@ -128,7 +149,9 @@ export class ApiClient implements ApiEvents {
   }
 
   private fail(error: ApiError): ApiError {
-    this.emit({ type: 'failure', error });
+    if (!this.quiet || failureScope(error.failure) === 'session') {
+      this.emit({ type: 'failure', error });
+    }
     return error;
   }
 

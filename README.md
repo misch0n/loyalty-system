@@ -19,17 +19,18 @@ working rules for agents in [`CLAUDE.md`](CLAUDE.md); current build status in
 >
 > **`@cafe/web` compiles and builds again (UI-2, 2026-10-04)** — it was deliberately red from
 > Phase 6 until then ([`docs/SCOPE-DECISIONS.md`](docs/SCOPE-DECISIONS.md) §6: the backend was built
-> first and the UI is being rewritten against it). After UI-4 (2026-10-04) it has 0 TypeScript
-> errors, 472 tests in 51 files all passing (44 `ui` files and 7 `live` files that run against a
+> first and the UI is being rewritten against it). After UI-5 (2026-12-01) it has 0 TypeScript
+> errors, 526 tests in 54 files all passing (46 `ui` files and 8 `live` files that run against a
 > real server), and `npm run build -w @cafe/web` produces a bundle. The rewrite continues in
-> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-5, liveness, next) against the 35 conflicts in
+> [`docs/UI-PLAN.md`](docs/UI-PLAN.md) (UI-6, environment and e2e, next) against the 35 conflicts in
 > [`docs/UI-RECONCILIATION.md`](docs/UI-RECONCILIATION.md). UI-3 made registration require name and
 > email, replaced the recovery link with a typed code, reduced the card menu to a single delete, and
 > swapped the identity adapter for `ServerIdentityStore` over `/me`. UI-4 put failures on screen:
 > every screen reports offline, server and rate-limit failures where the user acted (no failure
 > toasts), and the staff till keeps an unsent commit, with its idempotency key, so a retry cannot
-> double-add. **Green is not "works":** nothing refreshes live yet (UI-5) and nobody has driven the
-> SPA through a browser against the real server, so **there is no demoable build until the remaining phases land**, and
+> double-add. UI-5 made the customer's card and the counter's "last hour" refresh live over
+> `GET /events`, and gave a deleted card and a re-issued code their own screens. **Green is not
+> "works":** nobody has driven the SPA through a browser against the real server, so **there is no demoable build until the remaining phases land**, and
 > the live-demo link is gone with the Pages workflow.
 >
 > **The feature table and screen descriptions below still describe the pre-migration SPA** —
@@ -132,7 +133,7 @@ flowchart TB
         APP["app/ · LogoGestures · AuthContext · EntryResolver · routes"]
         KIT["components/<Name>/ · Logo · Heading · Button · Field · CupStamps · LoyaltyCard · Qr · Overlay · Toast · PinPad · Slider · Sheet · ContextBanner"]
         SCR["screens/<area>/<Screen>/ · customer · staff · admin · proto"]
-        CMN["common/ · ServicesContext · QrDisplay · QrScanner"]
+        CMN["common/ · ServicesContext · QrDisplay · QrScanner · useChanges"]
         THM["theme/ · tokens.css · base.css · keyframes.css"]
     end
 
@@ -154,6 +155,7 @@ flowchart TB
         API[ApiStore · the only DataStore]:::prod
         NOOP[NoopMailer · routes are the only sender]:::prod
         SIS[ServerIdentityStore · GET/PUT/DELETE /me, the HttpOnly device cookie]:::prod
+        CF[EventSourceChangeFeed · services.changes]:::prod
     end
 
     subgraph server["@cafe/server · Fastify + PostgreSQL"]
@@ -170,7 +172,7 @@ flowchart TB
     ML -.implemented by.-> NOOP
     ID -.implemented by.-> SIS
     API == "HTTPS · cookie session · CSRF" ==> RT
-    API -. "SSE" .-> SSE
+    CF -. "SSE" .-> SSE
     RT --> PGS & AUTH & MAIL
     PGS --> DB[(PostgreSQL)]
     domain -. "shared verbatim" .-> PGS
@@ -504,6 +506,16 @@ derived from the session rather than named by the client. A screen hears that so
 about moved, then re-reads through the routes it already had. Anonymous callers are refused (there
 is no idle-locked state any more); three streams per session.
 
+The SPA's end (UI-5) is `adapters/http/ChangeFeed.ts` — `EventSourceChangeFeed`, exposed as
+`services.changes` — opened by the `ui/common/useChanges` hook on the two screens that listen: the
+customer's **card** (a stamp lands without touching the phone; a re-issued card moves to its new
+code; a deleted card says so) and the counter's **"your last hour"**. The feed turns every `hello`
+into a `resync`, retries a stream the server refuses (an `EventSource` gives up on any non-2xx, so an
+API restart behind nginx would otherwise end liveness until a reload) and is open only while the page
+is visible. The re-reads go through `services.background` — the same reads on `ApiClient.background()`
+— whose failures stay silent unless the session ended: nobody asked for them, and the next `resync`
+is the retry.
+
 ### CI
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs on every push:
 
@@ -537,7 +549,7 @@ Firefox accept `Secure` cookies on `http://localhost`, Safari may not — use Ch
 - **SPA dev server:** `npm run dev` (Vite) serves from `/` and proxies `/api` → `http://127.0.0.1:3000`,
   stripping the prefix exactly like [`ops/nginx/default.conf`](ops/nginx/default.conf). Override the
   target with `VITE_DEV_API_TARGET`. `vite preview` keeps the build base. (The SPA compiles and
-  builds since UI-2 and the screens match the backend's behaviour as of UI-3 and report failures on screen as of UI-4; live refresh is still unbuilt (UI-5) — see the box at the top.)
+  builds since UI-2 and the screens match the backend's behaviour as of UI-3, report failures on screen as of UI-4 and refresh live over `GET /events` as of UI-5 — see the box at the top.)
 - **Dev seed:** `npm run seed:dev -w @cafe/web` signs in to the running backend as an existing admin
   (`SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD`; `SEED_API_URL` defaults to `http://127.0.0.1:3000`,
   `SEED_APP_URL` to `http://localhost:5173`), creates a `barista` staff account and three cards —
@@ -578,7 +590,8 @@ flowchart LR
     T --> U["SPA half: Unlock, PinPad,<br/>step-up deleted (UI-2)"]:::done
     R --> W["Customer + admin screens match the backend<br/>(UI-3, 2026-10-04)"]:::done
     W --> X["Error and offline states on screen;<br/>unsent commits kept for retry<br/>(UI-4, 2026-10-04)"]:::done
-    X --> V["Liveness, e2e, install<br/>(UI-5 onward)"]:::todo
+    X --> Y["Card + counter live over GET /events;<br/>quiet re-reads (UI-5, 2026-12-01)"]:::done
+    Y --> V["Environment, e2e, install, gates<br/>(UI-6 onward)"]:::todo
 
     classDef done fill:#eef,stroke:#5b6cc0;
     classDef cut fill:#eee,stroke:#888,stroke-dasharray:3;

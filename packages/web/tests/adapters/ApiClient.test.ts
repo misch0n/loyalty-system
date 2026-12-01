@@ -298,6 +298,60 @@ describe('ApiClient', () => {
       await expect(api.request('GET', '/x')).resolves.toEqual({ fine: true });
     });
   });
+
+  describe('background() — the re-read nobody asked for (UI-5, X2)', () => {
+    it('is the same client: same base, cookies and CSRF header', async () => {
+      fetchMock.mockResolvedValueOnce(json(200, {}));
+      await api.background().request('POST', '/x', { a: 1 });
+      expect(sent().url).toBe('/api/x');
+      expect(sent().init.credentials).toBe('include');
+      expect(sent().headers[CSRF_HEADER]).toBe('csrf-token-value');
+    });
+
+    it('still throws every failure to its caller', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      expect(await failure(api.background().request('GET', '/x'))).toEqual({ kind: 'offline' });
+    });
+
+    it('raises no banner: a connectivity failure is not told to subscribers', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await api.background().request('GET', '/x').catch(() => undefined);
+      fetchMock.mockResolvedValueOnce(json(502, {}));
+      await api.background().request('GET', '/x').catch(() => undefined);
+      expect(events).toEqual([]);
+    });
+
+    it('reports no action failure either — there is no control to report it on', async () => {
+      fetchMock.mockResolvedValueOnce(json(429, { error: 'rate_limited' }));
+      await api.background().request('GET', '/x').catch(() => undefined);
+      expect(events).toEqual([{ type: 'reachable' }]);
+    });
+
+    it('still reports a session that ended — the till must still go to sign-in', async () => {
+      fetchMock.mockResolvedValueOnce(json(401, { error: 'unauthorized' }));
+      await api.background().request('GET', '/x').catch(() => undefined);
+      expect(events.map((e) => (e.type === 'failure' ? e.error.failure.kind : e.type))).toEqual([
+        'reachable',
+        'signed_out',
+      ]);
+    });
+
+    it('still lowers the banner: an answer is an answer', async () => {
+      fetchMock.mockResolvedValueOnce(json(200, {}));
+      await api.background().request('GET', '/x');
+      expect(events).toEqual([{ type: 'reachable' }]);
+    });
+
+    it('shares the parent’s subscribers, and leaves the parent loud', async () => {
+      const quiet = api.background();
+      const heard: ApiEvent[] = [];
+      quiet.subscribe((e) => heard.push(e));
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await api.request('GET', '/x').catch(() => undefined);
+      expect(events.map((e) => e.type)).toEqual(['failure']);
+      expect(heard.map((e) => e.type)).toEqual(['failure']);
+    });
+  });
 });
 
 describe('failureScope (X2 routing)', () => {

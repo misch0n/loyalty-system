@@ -10,22 +10,33 @@
  * "End shift / switch staff" ghost button → logout → sign-in.
  *
  * UI → services only. Reads via `services.audit/staff/customers`; the session
- * via `useAuth`. The feed used to refetch on the pairing `dataVersion`, which
- * went with the pairing layer (UI-0); live refresh returns with the SSE
- * subscriber (UI-5), so for now it loads once per visit.
- * Reuses the old StaffPanel + activity.ts wiring, restyled to the reference.
+ * via `useAuth`. Reuses the old StaffPanel + activity.ts wiring, restyled to the
+ * reference.
+ *
+ * LIVENESS (UI-5, register X6). The list listens to `GET /events` while the
+ * till is signed in ({@link useChanges}). The till hears its own account's
+ * `activity` — the same account signed in at a second terminal — and re-reads
+ * the list on that and on every `resync`. Those re-reads are **background**
+ * (`services.background`): a failure is silent and the list on screen stays
+ * (X2) — with one quiet second try ({@link useQuietRetry}) — except a session
+ * that ended, which the global handler still routes to sign-in. That is also how a till signed out by "Sign out all devices" leaves
+ * promptly: the server ends the stream, the refused reconnect is a `resync`,
+ * and its re-read answers `signed_out`.
  *
  * A list that failed to load says so, with Try again — it never shows the
  * "Nothing in the last hour" empty state, which would be a false statement
  * (UI-4). A customer whose name could not be fetched costs that row its name,
  * not the whole list.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../../../components/Button/Button';
 import { useAuth } from '../../../app/AuthContext';
 import { ROUTES } from '../../../app/routes';
 import { useServices } from '../../../common/ServicesContext';
+import { useChanges } from '../../../common/useChanges';
+import { useQuietRetry } from '../../../common/useQuietRetry';
+import type { BackgroundReads } from '../../../../services/Services';
 import { failureMessage, isSessionFailure, retryAfterOf } from '../../../common/failure';
 import { formatWait, useRetryCountdown } from '../../../common/useRetryCountdown';
 import { TopBar, OnShift } from '../_parts';
@@ -53,6 +64,9 @@ function withinWindow(iso: string): boolean {
   if (Number.isNaN(then)) return false;
   return Date.now() - then <= RECENT_WINDOW_MS;
 }
+
+/** The two reads the list is built from — foreground, or `services.background`. */
+type ActivityReads = Pick<BackgroundReads, 'audit' | 'customers'>;
 
 interface ActivityItem {
   id: string;
@@ -88,14 +102,19 @@ export function Panel(): JSX.Element {
   const [recentOpen, setRecentOpen] = useState(true);
   const wait = useRetryCountdown();
   const startWait = wait.start;
+  // Loads are numbered; one lands only if nothing newer has landed, so a slow
+  // answer never replaces a fresher list.
+  const readSeqRef = useRef(0);
+  const landedSeqRef = useRef(0);
+  const quietRetry = useQuietRetry();
 
   const actorId = guard.actor?.id;
 
-  const loadActivity = useCallback(async () => {
+  const loadActivity = useCallback(async (reads: ActivityReads) => {
     if (!actorId) return [];
     // Scoped to THIS actor (newest first), then trimmed to the last hour and
     // capped — see RECENT_CAP. No pager: there is deliberately no way to widen it.
-    const entries = await services.audit.list({ actorId });
+    const entries = await reads.audit.list({ actorId });
     const loyalty = entries
       .filter((e) => isLoyaltyAction(e.action) && withinWindow(e.timestamp))
       .slice(0, RECENT_CAP);
@@ -107,7 +126,7 @@ export function Panel(): JSX.Element {
       [...new Set(loyalty.map((e) => e.targetId).filter((id): id is string => Boolean(id)))].map(
         async (id) => {
           try {
-            const customer = await services.customers.getById(id);
+            const customer = await reads.customers.getById(id);
             if (customer?.displayName) customerNames.set(id, customer.displayName);
           } catch {
             // Fall through to the neutral label below.
@@ -123,21 +142,35 @@ export function Panel(): JSX.Element {
       customerName: e.targetId ? (customerNames.get(e.targetId) ?? UNNAMED_CUSTOMER) : undefined,
       timestamp: e.timestamp,
     }));
-  }, [services, actorId]);
+  }, [actorId]);
+
+  /** Claims the next load number; `land` says whether that load may still show. */
+  const nextRead = useCallback(() => {
+    const seq = ++readSeqRef.current;
+    return {
+      land: () => {
+        if (seq <= landedSeqRef.current) return false;
+        landedSeqRef.current = seq;
+        return true;
+      },
+      stale: () => seq <= landedSeqRef.current,
+    };
+  }, []);
 
   useEffect(() => {
     if (!actorId) return;
     let cancelled = false;
-    void loadActivity()
+    const read = nextRead();
+    void loadActivity(services)
       .then((rows) => {
-        if (!cancelled) {
+        if (!cancelled && read.land()) {
           setItems(rows);
           setLoadError(null);
           setLoaded(true);
         }
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || read.stale()) return;
         // A session failure is the global handler's (X2): it leaves this screen.
         if (isSessionFailure(err)) return;
         const retryAfter = retryAfterOf(err);
@@ -149,7 +182,28 @@ export function Panel(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [actorId, loadActivity, attempt, startWait]);
+  }, [actorId, loadActivity, attempt, startWait, services, nextRead]);
+
+  // The background re-read a change signal triggers: lands like any load, and
+  // fails silently (X2) — the list on screen stays, error or not — with one
+  // quiet second try. A session that ended is not retried: the till is leaving.
+  const reread = (secondTry = false) => {
+    quietRetry.cancel();
+    const read = nextRead();
+    loadActivity(services.background)
+      .then((rows) => {
+        if (!read.land()) return;
+        setItems(rows);
+        setLoadError(null);
+        setLoaded(true);
+      })
+      .catch((err: unknown) => {
+        if (!secondTry && !read.stale() && !isSessionFailure(err)) {
+          quietRetry.schedule(() => reread(true));
+        }
+      });
+  };
+  useChanges(actorId, () => reread());
 
   if (guard.redirect) return guard.redirect;
   const actor = guard.actor;

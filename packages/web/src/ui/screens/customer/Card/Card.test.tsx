@@ -15,6 +15,7 @@ import type { Services } from '../../../../services/Services';
 import type { CustomerState } from '../../../../services/LoyaltyService';
 import { ApiError } from '../../../../services/errors';
 import type { Customer, ProgramConfig, Reward } from '@cafe/shared/domain/models';
+import { fakeChanges, type FakeChanges } from '../../../../../tests/helpers/fakeChanges';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -23,6 +24,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
   vi.clearAllMocks();
@@ -59,9 +61,9 @@ function reward(n: number): Reward {
   };
 }
 
-function state(current: number, rewards: Reward[]): CustomerState {
+function state(current: number, rewards: Reward[], token = 'tok-card-1'): CustomerState {
   return {
-    customer,
+    customer: { ...customer, token },
     config,
     transactions: [],
     balance: current,
@@ -71,19 +73,35 @@ function state(current: number, rewards: Reward[]): CustomerState {
   };
 }
 
+/** What the liveness tests reach into: the stream and the quiet re-reads. */
+type LiveServices = Services & {
+  changes: FakeChanges;
+  background: {
+    loyalty: { getState: ReturnType<typeof vi.fn> };
+    identity: { get: ReturnType<typeof vi.fn> };
+  };
+};
+
 // The Card resolves token → id via getStateByToken, then reads the reward-aware
-// view via getState(id) — both return the same fake state here.
+// view via getState(id) — both return the same fake state here. A change signal's
+// re-read goes through `background` instead.
 function fakeServices(
   cs: CustomerState,
   get: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue('tok-card-1'),
-): Services {
+): LiveServices {
   return {
     loyalty: {
       getStateByToken: vi.fn().mockResolvedValue(cs),
       getState: vi.fn().mockResolvedValue(cs),
     },
     identity: { get, set: vi.fn(), clear: vi.fn() },
-  } as unknown as Services;
+    customers: { selfDelete: vi.fn() },
+    changes: fakeChanges(),
+    background: {
+      loyalty: { getState: vi.fn().mockResolvedValue(cs) },
+      identity: { get: vi.fn().mockResolvedValue(cs.customer.token) },
+    },
+  } as unknown as LiveServices;
 }
 
 async function render(services: Services) {
@@ -110,22 +128,6 @@ async function mount(services: Services) {
   document.body.appendChild(container);
   root = createRoot(container);
   await render(services);
-}
-
-/**
- * A fresh `loyalty` re-runs the fetch for the card on screen — the refresh the
- * SSE subscriber (UI-5) will trigger. Same token, so it is not a first load.
- */
-async function refreshWith(
-  getStateByToken: ReturnType<typeof vi.fn>,
-  identity = vi.fn().mockResolvedValue('tok-card-1'),
-) {
-  const services = {
-    loyalty: { getStateByToken, getState: vi.fn().mockResolvedValue(state(5, [])) },
-    identity: { get: identity, set: vi.fn(), clear: vi.fn() },
-  } as unknown as Services;
-  await render(services);
-  return services;
 }
 
 const button = (label: string) =>
@@ -206,7 +208,8 @@ describe('Card', () => {
       return {
         loyalty: { getStateByToken, getState: vi.fn().mockResolvedValue(then) },
         identity: { get: vi.fn(), set: vi.fn(), clear: vi.fn() },
-      } as unknown as Services;
+        changes: fakeChanges(),
+      } as unknown as LiveServices;
     }
 
     it('offline: no endless skeleton — says the card is safe and offers Try again', async () => {
@@ -233,7 +236,9 @@ describe('Card', () => {
     it('Try again re-fetches and shows the card', async () => {
       const services = failing(new ApiError({ kind: 'offline' }), state(4, []));
       await mount(services);
+      expect(services.changes.open).not.toHaveBeenCalled();
       await click(button('Try again')!);
+      expect(services.changes.openCount).toBe(1);
       expect(services.loyalty.getStateByToken).toHaveBeenCalledTimes(2);
       expect(container.textContent).toContain('Maria');
       expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -260,55 +265,251 @@ describe('Card', () => {
     });
   });
 
-  describe('a refresh fails while the card is on screen', () => {
-    it('offline: keeps the last-known card and says so; the next success clears it', async () => {
-      await mount(fakeServices(state(7, [])));
-      const getStateByToken = vi
-        .fn()
-        .mockRejectedValueOnce(new ApiError({ kind: 'offline' }))
-        .mockResolvedValue(state(5, []));
-      await refreshWith(getStateByToken);
+  describe('liveness (UI-5)', () => {
+    /** A promise the test settles by hand, to order two re-reads. */
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    }
 
-      expect(container.textContent).toContain('Maria');
-      const banner = container.querySelector('.context-banner')?.textContent ?? '';
-      expect(banner).toContain('You’re offline — showing your card as it was last seen.');
-      expect(banner).toContain('Your cups are safe');
+    async function signal(services: LiveServices, fire: (changes: FakeChanges) => void) {
+      await act(async () => {
+        fire(services.changes);
+      });
+      await settle();
+    }
 
-      // Try again on the banner re-fetches; success drops the banner.
-      await click(button('Try again')!);
-      expect(getStateByToken).toHaveBeenCalledTimes(2);
-      expect(container.querySelector('.context-banner')).toBeNull();
-      expect(container.textContent).toContain('Maria');
+    it('listens only once a card is on screen — the first load is what binds the phone', async () => {
+      const pending = fakeServices(state(7, []));
+      (pending.loyalty.getStateByToken as ReturnType<typeof vi.fn>).mockReturnValue(
+        new Promise(() => undefined),
+      );
+      await mount(pending);
+      expect(pending.changes.open).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      container.remove();
+
+      const missing = fakeServices(state(7, []));
+      (missing.loyalty.getStateByToken as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+      await mount(missing);
+      expect(missing.changes.open).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      container.remove();
+
+      const ready = fakeServices(state(7, []));
+      await mount(ready);
+      expect(ready.changes.openCount).toBe(1);
     });
 
-    it('any later success clears the banner too', async () => {
-      await mount(fakeServices(state(7, [])));
-      await refreshWith(vi.fn().mockRejectedValue(new ApiError({ kind: 'offline' })));
-      expect(container.querySelector('.context-banner')).not.toBeNull();
-      await refreshWith(vi.fn().mockResolvedValue(state(5, [])));
-      expect(container.querySelector('.context-banner')).toBeNull();
+    it('a commit at the counter lands without a reload — through a quiet re-read', async () => {
+      const services = fakeServices(state(8, []));
+      await mount(services);
+      expect(container.querySelector('.screen.bg-blush')).not.toBeNull();
+
+      services.background.loyalty.getState.mockResolvedValue(state(0, [reward(1)]));
+      await signal(services, (c) => c.change('commit'));
+
+      expect(services.background.loyalty.getState).toHaveBeenCalledWith('c1');
+      expect(container.querySelector('.screen.bg-sage')).not.toBeNull();
+      // The re-read is the background one; the first load did not run again.
+      expect(services.loyalty.getStateByToken).toHaveBeenCalledTimes(1);
+      expect(services.loyalty.getState).toHaveBeenCalledTimes(1);
     });
 
-    it('server: says the server had a problem, not that the phone is offline', async () => {
-      await mount(fakeServices(state(7, [])));
-      await refreshWith(vi.fn().mockRejectedValue(new ApiError({ kind: 'server', status: 502 })));
-      const banner = container.querySelector('.context-banner')?.textContent ?? '';
-      expect(banner).toContain('server had a problem');
-      expect(banner).not.toMatch(/offline/i);
+    it('re-reads on a ledger entry, a card change and a resync too', async () => {
+      const services = fakeServices(state(3, []));
+      await mount(services);
+      await signal(services, (c) => c.change('ledger'));
+      await signal(services, (c) => c.change('card'));
+      await signal(services, (c) => c.resync());
+      expect(services.background.loyalty.getState).toHaveBeenCalledTimes(3);
     });
 
-    it('any other failure keeps the card with no banner and no error', async () => {
+    it('a re-read that fails stays silent and keeps the card (X2)', async () => {
+      for (const err of [
+        new ApiError({ kind: 'offline' }),
+        new ApiError({ kind: 'server', status: 502 }),
+        new ApiError({ kind: 'rate_limited', retryAfterSec: 5 }),
+      ]) {
+        const services = fakeServices(state(7, []));
+        await mount(services);
+        services.background.loyalty.getState.mockRejectedValue(err);
+        await signal(services, (c) => c.change('commit'));
+
+        expect(container.textContent).toContain('Maria');
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(container.querySelector('.context-banner')).toBeNull();
+        expect(services.changes.openCount).toBe(1);
+        act(() => root.unmount());
+        container.remove();
+      }
       await mount(fakeServices(state(7, [])));
-      await refreshWith(vi.fn().mockRejectedValue(new ApiError({ kind: 'rejected', code: 'x' })));
+    });
+
+    it('a late answer never puts an older card back on screen', async () => {
+      const services = fakeServices(state(8, []));
+      await mount(services);
+      const older = deferred<CustomerState>();
+      const newer = deferred<CustomerState>();
+      services.background.loyalty.getState
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise);
+      await signal(services, (c) => c.change('commit'));
+      await signal(services, (c) => c.change('commit'));
+
+      await act(async () => newer.resolve(state(0, [reward(1)])));
+      await settle();
+      await act(async () => older.resolve(state(8, [])));
+      await settle();
+      expect(container.querySelector('.screen.bg-sage')).not.toBeNull();
+    });
+
+    it('a re-issued card moves to its new code — no second load — and says the old one stopped working', async () => {
+      const services = fakeServices(state(3, []));
+      await mount(services);
+      services.background.loyalty.getState.mockResolvedValue(state(3, [], 'tok-card-2'));
+      await signal(services, (c) => c.change('card'));
+      expect(navigate).toHaveBeenCalledWith('/card/tok-card-2', { replace: true });
+
+      // The route follows, and the card shows at once from the re-read it already
+      // has: no skeleton, no foreground load, the same stream.
+      params = { token: 'tok-card-2' };
+      await render(services);
+      expect(services.loyalty.getStateByToken).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('.card-skeleton')).toBeNull();
       expect(container.textContent).toContain('Maria');
-      expect(container.querySelector('.context-banner')).toBeNull();
+      expect(services.changes.open).toHaveBeenCalledTimes(1);
+      const note = container.querySelector('[role="status"]')?.textContent ?? '';
+      expect(note).toContain('Your card has a new code');
+      expect(note).toContain('won’t scan any more');
+
+      // …and keeps listening under the new code.
+      services.background.loyalty.getState.mockResolvedValue(state(0, [reward(1)], 'tok-card-2'));
+      await signal(services, (c) => c.change('commit'));
+      expect(container.querySelector('.screen.bg-sage')).not.toBeNull();
+      expect(navigate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a re-read that comes back a tombstone means deleted — not a new code', async () => {
+      // An admin's deletion leaves this phone's session in place, so a phone that
+      // was not listening learns it here: 200, status deleted, token erased.
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      const tombstone = state(0, []);
+      tombstone.customer = { ...tombstone.customer, token: '', shortCode: '', status: 'deleted' };
+      services.background.loyalty.getState.mockResolvedValue(tombstone);
+      await signal(services, (c) => c.resync());
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('This card has been deleted');
+      expect(services.changes.openCount).toBe(0);
+    });
+
+    it('a failed re-read is tried once more, quietly, a few seconds later', async () => {
+      const services = fakeServices(state(8, []));
+      await mount(services);
+      vi.useFakeTimers();
+      services.background.loyalty.getState
+        .mockRejectedValueOnce(new ApiError({ kind: 'server', status: 502 }))
+        .mockResolvedValue(state(0, [reward(1)]));
+      await signal(services, (c) => c.change('commit'));
+      expect(services.background.loyalty.getState).toHaveBeenCalledTimes(1);
       expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await settle();
+      expect(services.background.loyalty.getState).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('.screen.bg-sage')).not.toBeNull();
     });
 
-    it('a card deleted under the customer shows "couldn’t find"', async () => {
-      await mount(fakeServices(state(7, [])));
-      await refreshWith(vi.fn().mockResolvedValue(null));
+    it('… only once: a second failure waits for the next signal', async () => {
+      const services = fakeServices(state(8, []));
+      await mount(services);
+      vi.useFakeTimers();
+      services.background.loyalty.getState.mockRejectedValue(new ApiError({ kind: 'offline' }));
+      await signal(services, (c) => c.change('commit'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(services.background.loyalty.getState).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('Maria');
+    });
+
+    it('opening a different card shows no such note', async () => {
+      const services = fakeServices(state(3, []));
+      await mount(services);
+      params = { token: 'tok-card-2' };
+      await render(services);
+      expect(container.textContent).not.toContain('new code');
+    });
+
+    it('a card deleted under the customer says so, and stops listening', async () => {
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      await signal(services, (c) => c.change('deleted'));
+
+      expect(container.textContent).toContain('This card has been deleted');
+      expect(container.textContent).not.toContain('Maria');
+      expect(services.changes.openCount).toBe(0);
+      await click(button('Create a card')!);
+      expect(navigate).toHaveBeenCalledWith('/register');
+    });
+
+    it('while the card menu is open, a deletion waits — that is this phone deleting its own card', async () => {
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      await click(container.querySelector('[aria-label="Card options"]')!);
+      await signal(services, (c) => c.change('deleted'));
+      expect(container.textContent).toContain('Maria');
+      expect(container.textContent).not.toContain('This card has been deleted');
+
+      // The menu closed without leaving the page (the delete did not finish
+      // here): now the card says it is gone.
+      await click(container.querySelector('.sheet-back')!);
+      expect(container.textContent).toContain('This card has been deleted');
+    });
+
+    it('a re-read answered not_found asks which card this phone is — none means "couldn’t find", not "deleted"', async () => {
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      services.background.loyalty.getState.mockRejectedValue(
+        new ApiError({ kind: 'not_found', code: 'customer_not_found' }),
+      );
+      services.background.identity.get.mockResolvedValue(null);
+      await signal(services, (c) => c.resync());
+      // The binding ended, which a deletion is only one way of: say what is known.
       expect(container.textContent).toContain('We couldn’t find this card');
+      expect(container.textContent).not.toContain('deleted');
+      expect(services.changes.openCount).toBe(0);
+    });
+
+    it('… and another card means this phone moved to it', async () => {
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      services.background.loyalty.getState.mockRejectedValue(
+        new ApiError({ kind: 'not_found', code: 'customer_not_found' }),
+      );
+      services.background.identity.get.mockResolvedValue('tok-other');
+      await signal(services, (c) => c.resync());
+      expect(navigate).toHaveBeenCalledWith('/card/tok-other', { replace: true });
+      expect(container.textContent).toContain('Maria');
+    });
+
+    it('… and a failure to ask stays silent', async () => {
+      const services = fakeServices(state(5, []));
+      await mount(services);
+      services.background.loyalty.getState.mockRejectedValue(
+        new ApiError({ kind: 'not_found', code: 'customer_not_found' }),
+      );
+      services.background.identity.get.mockRejectedValue(new ApiError({ kind: 'offline' }));
+      await signal(services, (c) => c.resync());
+      expect(container.textContent).toContain('Maria');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
     });
   });
 });

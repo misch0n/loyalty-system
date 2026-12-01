@@ -5,10 +5,10 @@
 > its **47** test files failing to load (this plan first said 53; 47 is the count STATUS has
 > carried since Phase 10 moved the domain suites into `@cafe/shared`) — every one traceable to a
 > Phase 6 deletion. This plan makes it green again *against the API*, not against the store that
-> was deleted. **UI-0, UI-1, UI-1b, UI-2, UI-3 and UI-4 are done: 0 errors, all 51 test files load and pass
-> (472 tests), and `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2).**
-> What is left is behaviour, not compilation: liveness (UI-5), environment and e2e (UI-6), install
-> (UI-7), the gates (UI-8) and the docs (UI-9).
+> was deleted. **UI-0, UI-1, UI-1b, UI-2, UI-3, UI-4 and UI-5 are done: 0 errors, all 54 test files load and pass
+> (526 tests), and `npm run build -w @cafe/web` produces a bundle (the first since Phase 6 came with UI-2).**
+> What is left is behaviour, not compilation: environment and e2e (UI-6), install (UI-7), the gates
+> (UI-8) and the docs (UI-9).
 >
 > **Input:** [`UI-RECONCILIATION.md`](UI-RECONCILIATION.md) — 35 rows saying what the backend does,
 > what the UI does today, and the gap. That register is the specification; this file is the
@@ -49,7 +49,8 @@ them) and **0** after UI-2, which deleted the rest. From here the bar is the tes
 360 tests** — 40 `ui` files (293 tests) and 7 `live` files (67 tests); `@cafe/shared` is 7 files / 85
 tests and `@cafe/server` 439. (UI-2 ended at 44 files / 310 tests = 38 `ui` + 6 `live` / 64.) A later phase that moves the typecheck off
 0 or drops a file has broken something, and a number that does not move as a phase predicts means the
-phase found something the register missed — add a row.
+phase found something the register missed — add a row. After UI-4 it read **51 files / 472 tests**
+(44 `ui` / 405 + 7 `live` / 67); after **UI-5, 54 files / 526 tests** (46 `ui` / 451 + 8 `live` / 75).
 
 **CI reports the shape of the SPA on every commit** (`web` job, `continue-on-error` until UI-8, now
 with a Postgres service and real Typecheck / Tests / Build steps). A failing test file — **9 before
@@ -70,7 +71,7 @@ where the answer lands.
 | **A7** | Admin step-up becomes a plain "Are you sure?" — no credential. The server never enforced it. | ~~UI-3~~ **UI-2** (pulled forward, 2026-10-04) |
 | **P6** | **No fake `DataStore`.** Service tests run against the real server + a test Postgres. | UI-2 ✅ |
 | **P7** | The `audit.log` calls leave the services. | UI-2 ✅ |
-| **X7** | Next-load staleness is fine; a `program` push scope stays the cheap upgrade. | UI-5 |
+| **X7** | Next-load staleness is fine; a `program` push scope stays the cheap upgrade. | UI-5 ✅ |
 | **X5** | Base `/`, `VITE_API_BASE` stays. A Pages-hosted SPA cannot reach this backend. | UI-6 |
 
 **C3** and **A3** were marked Confirm in the register — services rewritten against routes — and
@@ -86,7 +87,7 @@ rode along in UI-2 (done 2026-10-04); neither blocked anything.
 - [x] **UI-2** — Services reshaped to the routes, and their tests rebuilt → **15 errors became 0**, first bundle since Phase 6 ✅ 2026-10-04
 - [x] **UI-3** — Screens whose behaviour the backend changed → Register, LostCard, card menu, Scan, config bounds, account sheet and the boot reconcile now match the server; 47 files / 360 tests ✅ 2026-10-04
 - [x] **UI-4** — Error and offline states on screen → every screen reports a failure at the point of action (one shared mapper, no failure toasts); Scan keeps an unsent commit and its key for retry; 51 files / 472 tests ✅ 2026-10-04
-- [ ] **UI-5** — Liveness: the SSE subscriber replaces `dataVersion`
+- [x] **UI-5** — Liveness: the SSE subscriber replaces `dataVersion` → `Card` and `Panel` re-read on `GET /events` signals through quiet background reads; a deleted card and a re-issued code have designed responses; 54 files / 526 tests ✅ 2026-12-01
 - [ ] **UI-6** — Environment, serving, e2e
 - [ ] **UI-7** — Camera permission + install as a home-screen app
 - [ ] **UI-8** — Close the gates (CI + Compose stop excusing the SPA)
@@ -198,7 +199,8 @@ calls `setStaffPin`); test files **44 → 46**, the same **6** not loading, **25
   run a committed suite is the P6 harness, UI-2.
 - **Deferred:** background calls (an SSE-triggered refetch) are meant to stay silent (X2), but the
   port's methods take no options, so the client cannot yet tell one from a foreground call — UI-5,
-  which introduces the only background caller, decides how.
+  which introduces the only background caller, decides how. *(Decided in UI-5: a second, quiet view
+  of the same client — `ApiClient.background()` — behind `services.background`; the port is untouched.)*
 
 ### UI-1b — Retire the PIN and the idle lock (server + port)
 Row S1 (**Settled 2026-10-03**). Unlike every other phase here, this touches **`packages/server`
@@ -596,6 +598,83 @@ never had to handle: `reason: 'deleted'` (the card vanished under the customer) 
 this phase a card loads once per visit and after it also refetches on any change event for that
 customer — no `program` push scope. Widening to one stays the cheap upgrade if a stale threshold
 ever bites. A refetch that fails because an event fired stays **silent** (X2): nobody asked for it.
+
+**As built (2026-12-01).** `@cafe/web` stays at **0** TypeScript errors and the bundle builds. Test
+shape **54 files / 526 tests** = **46 `ui` files (451) + 8 `live` files (75)**, from 51 / 472 (44 / 405
++ 7 / 67). An independent review before commit found one real bug — a tombstone read as a re-issue —
+and four smaller points; all five are fixed below. `@cafe/shared` (85) and `@cafe/server` (439) untouched and green.
+
+*What owns the connection (X6 a).* **No provider.** `ui/common/useChanges(subject, onSignal)` opens
+`services.changes` while `subject` is set and closes it on unmount. Only two screens listen, never both
+at once on one device, and a stream needs a session that only those screens know exists — the card
+once its first load has bound the phone, the counter behind the staff guard. `subject` (customer id /
+account id) is a lifetime key only; it never leaves the device, because the server derives a stream's
+subjects from the session. **Deviation from this section's plan:** there is no `dataVersion` — a screen
+reacts to the signal itself, because what it does depends on the `reason` (`deleted` is not a refetch).
+
+*The adapter.* `adapters/http/ChangeFeed.ts` — `EventSourceChangeFeed`, exposed as `services.changes`
+(types re-exported by `services/changes.ts`, as `errors.ts` does for `ApiError`). It emits two signals:
+**`change`** (a parsed `changed` event) and **`resync`** ("re-read; you may have missed something") — on
+every `hello`, on a `changed` event it cannot parse (`parseChange` accepts only the server's shape), and
+when the server **refuses** the stream. Beyond what `EventSource` does itself: a refused stream (401,
+429, nginx's 502 while the API restarts — `EventSource` gives up on any non-2xx) is retried with
+backoff, 3 s doubling to 60 s, reset by a `hello`; and the stream is **open only while the page is
+visible** — closed on `hidden`, reopened on `visible`, so a pocketed iPhone neither holds a dead socket
+against the session's three streams nor misses what happened while it was away. Node has no
+`EventSource`, so `createServices` takes an `eventSource` factory and the live harness supplies a
+fetch-based one over its cookie jar (`tests/live/eventSource.ts`).
+
+*Background reads (X2's last open clause).* `ApiClient.background()` is the same client whose failures
+reach the subscribers **only if they are session failures** — a till signed out by "Sign out all
+devices" still goes to sign-in, but a re-read nobody asked for raises no connectivity banner (which
+would stay up until somebody made a call). `services.background` exposes exactly the reads the live
+screens make — `loyalty.getState`, `identity.get`, `audit.list`, `customers.getById` — so no write can be
+made quietly by mistake.
+
+*The designed responses (X6 b).*
+- **`Card`.** `commit` / `ledger` / `card` / `resync` → a background `getState(customerId)`; overlapping
+  re-reads are numbered and only one newer than the last to land may land. Failures are silent and
+  keep the card, with **one quiet second try** five seconds later (`ui/common/useQuietRetry.ts`) — silent
+  is not given up — and the stream's next `resync` re-reads anyway. **`card`:** a re-read that comes back
+  with a different token means the card was **re-issued**; the page moves to `/card/<new>` (replace)
+  **with the state it already holds** — no skeleton, no foreground load, the same stream — and shows
+  "Your card has a new code. The old one won't scan any more — use this one at the counter." **`deleted`:**
+  a terminal **"This card has been deleted"** state (cups and rewards gone, code no longer scans,
+  **Create a card**), stream closed. **So is a re-read that answers a tombstone** (`status: 'deleted'`,
+  token `''`): an admin's deletion does not end the phone's session (only the owner's own delete does),
+  so a phone that was not listening at the time gets a 200 tombstone from `GET /customers/:id/state` on
+  its next re-read — and must not mistake the erased token for a new code. A re-read answered
+  `not_found` asks `GET /me`: another card → go to it; none → **"We couldn't find this card"**, not
+  "deleted", because a binding can end without the card going anywhere. Either terminal state is
+  **deferred while the card menu is open**, because that is this phone deleting its own card and
+  `CardMenu` finishes that flow by going to welcome.
+- **`Panel`.** `activity` and `resync` → a background re-read of "your last hour"; silent on failure,
+  with the same one quiet second try (none after a session failure — the till is leaving); a success
+  clears an earlier load error; a slow first load never replaces a fresher re-read. "Sign out
+  all devices" now reaches an idle till promptly: the server ends the stream, the refused reconnect is a
+  `resync`, and its re-read answers `signed_out`, which `ConnectionWatch` routes to sign-in.
+
+*Retired.* UI-4's `Card` banner "showing your card as it was last seen" (+ Try again) was built for this
+phase's trigger, and X2 settles that a re-read nobody asked for stays silent — so it is gone, with its
+five tests, rather than left unreachable.
+
+*Tests.* `tests/adapters/ChangeFeed.test.ts` (15: parsing, resync on hello, refusal backoff and cap,
+visibility, close), `ApiClient.test.ts` +7 (`background()`), `Services.test.ts` +2 (the feed is wired,
+and `services.background` really is the quiet client), `tests/ui/common/useChanges.test.tsx` (5),
+`Card` 18 → 28 and `Panel` 7 → 14 liveness cases on `tests/helpers/fakeChanges.ts`, and
+**`tests/live/ChangeFeed.test.ts` (8)** — the real feed on the real `GET /events`: a commit reaches the
+card's phone (`commit`) and the till's own account (`activity`) and not a bystander's phone; a re-issue
+reaches the phone as `card` and the quiet re-read carries the new token; a self-deleted card hears
+`deleted`, then a refusal; an admin deletion the phone missed reads back as a 200 tombstone; an
+anonymous device is refused; "Sign out all devices" ends a till's stream and its quiet re-read still
+reports `signed_out` to the connection listeners.
+
+*Left for later.* Nothing in the SPA calls `reissue`, `correct` or `recordConsent`, so the `card` path
+is reachable only from the API today. Every card open and counter mount reads twice — the first load,
+then the `hello`'s resync — deliberately: the card's stream opens only after its first load, so that
+resync is what covers a change in between. A `/me` rebind to another card (two tabs, two cards) still
+moves the page through a foreground load. `Admin` and `Scan` do not listen (X7: next-load staleness is
+fine). Nobody has yet watched a stamp land on a real phone — that is UI-6's e2e.
 
 ### UI-6 — Environment, serving, e2e
 Row X5 (**Settled 2026-10-03**). Rewrite `packages/web/.env.example` around the variables that

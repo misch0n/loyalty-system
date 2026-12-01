@@ -5,7 +5,8 @@
  * composition root (`createServices`), the real `ApiClient` and `ApiStore`, and
  * the cookies that server set for it. Node's `fetch` keeps no cookies, so each
  * device gets a jar of its own (`dev/jarFetch.ts`), and the CSRF reader reads
- * the jar instead of `document.cookie`. Nothing below the services is replaced — every call is an
+ * the jar instead of `document.cookie`, and `GET /events` is streamed over the same jar
+ * (`eventSource.ts`). Nothing below the services is replaced — every call is an
  * HTTP request the server answers, against the database `globalSetup` reset.
  *
  * Each device also gets its own `x-forwarded-for` address. The server trusts
@@ -20,6 +21,7 @@ import type { StaffRole } from '@cafe/shared/domain/models';
 import { createServices, type Services } from '../../src/services/Services';
 import { CSRF_COOKIE } from '../../src/adapters/http/ApiClient';
 import { cookieJarFetch } from '../../dev/jarFetch';
+import { fetchEventSource } from './eventSource';
 import type { Actor } from '../../src/services/types';
 
 export interface Device {
@@ -39,6 +41,8 @@ export async function device(): Promise<Device> {
     baseUrl: inject('apiBaseUrl'),
     fetch: jarFetch,
     readCsrfToken: () => jar.get(CSRF_COOKIE) ?? null,
+    // Node has no EventSource; this one streams `GET /events` over the same jar.
+    eventSource: fetchEventSource(jarFetch),
   });
   return { services, jar };
 }

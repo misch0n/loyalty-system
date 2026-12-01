@@ -10,6 +10,7 @@ import { LogoGesturesProvider } from '../../../app/LogoGestures';
 import { ToastProvider } from '../../../components/Toast/Toast';
 import { ApiError } from '../../../../services/errors';
 import { Panel } from './Panel';
+import { fakeChanges, type FakeChanges } from '../../../../../tests/helpers/fakeChanges';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,9 +57,46 @@ function fakeServices(auditRows?: unknown[]): Services {
         Promise.resolve(id === 'c1' ? { id: 'c1', displayName: 'Maria' } : { id: 'c2', displayName: 'Tom' }),
       ),
     },
-    sync: { observable: { onMutate: vi.fn().mockReturnValue(() => {}) } },
+    changes: fakeChanges(),
+    // A change signal's re-read — the same reads, made quietly (X2).
+    background: {
+      audit: { list: vi.fn().mockResolvedValue(rows) },
+      customers: {
+        getById: vi.fn().mockImplementation((id: string) =>
+          Promise.resolve(id === 'c1' ? { id: 'c1', displayName: 'Maria' } : { id: 'c2', displayName: 'Tom' }),
+        ),
+      },
+    },
   } as unknown as Services;
 }
+
+/** The fakes the liveness tests reach into. */
+function live(services: Services) {
+  return services as unknown as {
+    changes: FakeChanges;
+    audit: { list: ReturnType<typeof vi.fn> };
+    background: { audit: { list: ReturnType<typeof vi.fn> } };
+  };
+}
+
+async function signal(services: Services, fire: (changes: FakeChanges) => void) {
+  await act(async () => {
+    fire(live(services).changes);
+  });
+  await act(async () => {
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  });
+}
+
+const accrual = (id: string, targetId = 'c1') => ({
+  id,
+  actorId: 's1',
+  actorRole: 'staff',
+  action: 'loyalty.accrue',
+  targetId,
+  details: '1',
+  timestamp: new Date().toISOString(),
+});
 
 function seedSession() {
   sessionStorage.setItem(
@@ -217,5 +255,130 @@ describe('Staff Panel', () => {
     expect(rows.some((t) => t?.includes('Maria'))).toBe(true);
     expect(rows.some((t) => t?.includes('a customer'))).toBe(true);
     expect(container.querySelector('.staff-panel__error')).toBeNull();
+  });
+
+  describe('liveness (UI-5)', () => {
+    it('listens while signed in, and not before', async () => {
+      const services = fakeServices();
+      await mountPanel(services);
+      expect(live(services).changes.openCount).toBe(1);
+      act(() => root.unmount());
+      expect(live(services).changes.openCount).toBe(0);
+      root = createRoot(container);
+
+      // No session: the guard sends the till to sign-in and nothing listens.
+      const signedOut = fakeServices();
+      (signedOut.staff.session as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'anon' });
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/staff']}>
+            <ServicesProvider value={signedOut}>
+              <ToastProvider>
+                <AuthProvider>
+                  <Routes>
+                    <Route path="/staff" element={<Panel />} />
+                    <Route path="/login" element={<div>LOGIN ROUTE</div>} />
+                  </Routes>
+                </AuthProvider>
+              </ToastProvider>
+            </ServicesProvider>
+          </MemoryRouter>,
+        );
+      });
+      expect(live(signedOut).changes.open).not.toHaveBeenCalled();
+    });
+
+    it('the same account at another terminal: activity re-reads the last hour, quietly', async () => {
+      const services = fakeServices([accrual('a1')]);
+      await mountPanel(services);
+      expect(container.querySelectorAll('.feed .row').length).toBe(1);
+
+      live(services).background.audit.list.mockResolvedValue([accrual('a2', 'c2'), accrual('a1')]);
+      await signal(services, (c) => c.change('activity', 's1'));
+
+      expect(live(services).background.audit.list).toHaveBeenCalledWith({ actorId: 's1' });
+      expect(container.querySelectorAll('.feed .row').length).toBe(2);
+      expect(container.querySelector('.feed')?.textContent).toContain('Tom');
+      // The first load did not run again; the re-read was the background one.
+      expect(live(services).audit.list).toHaveBeenCalledTimes(1);
+    });
+
+    it('a resync re-reads too — a stream that reconnected may have missed something', async () => {
+      const services = fakeServices();
+      await mountPanel(services);
+      await signal(services, (c) => c.resync());
+      expect(live(services).background.audit.list).toHaveBeenCalledTimes(1);
+    });
+
+    it('a re-read that fails stays silent and keeps the list (X2)', async () => {
+      const services = fakeServices();
+      await mountPanel(services);
+      live(services).background.audit.list.mockRejectedValue(new ApiError({ kind: 'offline' }));
+      await signal(services, (c) => c.change('activity', 's1'));
+
+      expect(container.querySelectorAll('.feed .row').length).toBe(2);
+      expect(container.querySelector('.staff-panel__error')).toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('a re-read that succeeds clears an earlier load error', async () => {
+      const services = fakeServices();
+      live(services).audit.list.mockReset();
+      live(services).audit.list.mockRejectedValue(new ApiError({ kind: 'offline' }));
+      await mountPanel(services);
+      expect(container.querySelector('.staff-panel__error')).not.toBeNull();
+
+      await signal(services, (c) => c.resync());
+      expect(container.querySelector('.staff-panel__error')).toBeNull();
+      expect(container.querySelectorAll('.feed .row').length).toBe(2);
+    });
+
+    it('a slow first load never replaces a fresher re-read', async () => {
+      const services = fakeServices();
+      let answerFirst!: (rows: unknown[]) => void;
+      live(services).audit.list.mockReset();
+      live(services).audit.list.mockReturnValue(
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+      );
+      live(services).background.audit.list.mockResolvedValue([accrual('a1'), accrual('a2'), accrual('a3')]);
+      await mountPanel(services);
+      await signal(services, (c) => c.resync());
+      expect(container.querySelectorAll('.feed .row').length).toBe(3);
+
+      await act(async () => answerFirst([accrual('old')]));
+      await act(async () => {
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(container.querySelectorAll('.feed .row').length).toBe(3);
+    });
+
+    it('a failed re-read is tried once more, quietly — but not a session that ended', async () => {
+      const services = fakeServices([accrual('a1')]);
+      await mountPanel(services);
+      vi.useFakeTimers();
+      const quiet = live(services).background.audit.list;
+      quiet
+        .mockRejectedValueOnce(new ApiError({ kind: 'server', status: 503 }))
+        .mockResolvedValue([accrual('a2', 'c2'), accrual('a1')]);
+      await signal(services, (c) => c.change('activity', 's1'));
+      expect(quiet).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await signal(services, () => undefined);
+      expect(quiet).toHaveBeenCalledTimes(2);
+      expect(container.querySelectorAll('.feed .row').length).toBe(2);
+
+      quiet.mockReset();
+      quiet.mockRejectedValue(new ApiError({ kind: 'signed_out' }));
+      await signal(services, (c) => c.resync());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(quiet).toHaveBeenCalledTimes(1);
+      vi.useRealTimers();
+    });
   });
 });

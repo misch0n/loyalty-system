@@ -23,11 +23,12 @@ concrete subagent definitions live in `.claude/agents/`.
 > no `BOOTSTRAP_ADMIN_PIN`; a session ends only at its TTL, on disable/delete, or on "Sign out all
 > devices". The branch is **tagged `backend-v1`** (tagged, not merged — SCOPE-DECISIONS §6.6). The
 > **SPA half is done too (UI-2, 2026-10-04)**, **UI-3 (the screens whose behaviour the backend
-> changed) is done, 2026-10-04**, and **UI-4 (error and offline states on screen) is done,
-> 2026-10-04 — UI-5 (liveness: the SSE subscriber) is next**.
+> changed) is done, 2026-10-04**, **UI-4 (error and offline states on screen) is done,
+> 2026-10-04**, and **UI-5 (liveness: the SSE subscriber) is done, 2026-12-01 — UI-6 (environment,
+> serving, e2e) is next**.
 >
-> **`@cafe/web` is no longer red (UI-2, 2026-10-04):** 0 TypeScript errors, all 51 test files load
-> and pass (**472 tests = 44 `ui` files / 405 + 7 `live` files / 67**, after UI-4), and
+> **`@cafe/web` is no longer red (UI-2, 2026-10-04):** 0 TypeScript errors, all 54 test files load
+> and pass (**526 tests = 46 `ui` files / 451 + 8 `live` files / 75**, after UI-5), and
 > `npm run build -w @cafe/web` produces a bundle — the first since Phase 6. `@cafe/shared` is
 > 85 tests, `@cafe/server` 439. Services were reshaped to the routes (none writes
 > audit or sends mail; the routes do both). The gate is now **all three suites + their `tsc`**
@@ -37,8 +38,10 @@ concrete subagent definitions live in `.claude/agents/`.
 > and **fail, never skip,** without one). Run the SPA suite under **Node 22** — Node 25's built-in
 > `localStorage` breaks jsdom. Green is not "works": error and offline states are on screen (UI-4:
 > `ui/common/failure.ts` maps every `ApiError` to one sentence at the point of action, **no failure
-> toasts**, only a `Refusal`'s message is shown verbatim), but nothing refreshes live (UI-5) and no one
-> has driven the SPA through a browser (UI-6). `npm run seed:dev -w @cafe/web` seeds a running backend.
+> toasts**, only a `Refusal`'s message is shown verbatim) and the card and the counter refresh live
+> (UI-5: `ui/common/useChanges` over `services.changes`, re-reading through the quiet
+> `services.background` — a re-read nobody asked for fails silently), but no one has driven the SPA
+> through a browser (UI-6). `npm run seed:dev -w @cafe/web` seeds a running backend.
 >
 > **⚠ The `## UI` section below still describes deleted things.** UI-0 (done, 2026-09-16) deleted
 > the **Prototype panel and its `DevTrigger`**, the **pairing flow** (`PairingContext`,
@@ -109,7 +112,7 @@ The SPA talks to the API over HTTP and nothing else. **`ApiStore` is the only `D
 
 - **Sessions are cookies.** HttpOnly, `SameSite=Lax`, server-side rows. Lifetime is the TTL — 30 days "remember me", 12 hours otherwise (`auth/sessions.ts`) — enforced **server-side**, not by a client timer. CSRF is a double-submit token on every mutating request. *The 5-minute idle lock and the PIN are gone from the server (S1; UI-1b, 2026-10-04) — a remembered session survives any amount of idle time — and are gone from the SPA too (UI-2, 2026-10-04); a remember-me hardening round is deferred.*
 - **The actor comes from the session, never the request body.** "Staff initiates the credit" is enforced, not trusted.
-- **Liveness is `GET /events`** — a one-way SSE stream carrying a `changed` signal scoped per customer and per till, with subjects derived from the session. It replaces the pairing layer's `dataVersion`.
+- **Liveness is `GET /events`** — a one-way SSE stream carrying a `changed` signal scoped per customer and per till, with subjects derived from the session. It replaces the pairing layer's `dataVersion`. The client end (UI-5) is `adapters/http/ChangeFeed.ts` behind `services.changes`, opened by the `useChanges` hook only on the screens that listen (`Card`, `Panel`) — no provider, no `dataVersion`. A signal is never data: a screen re-reads through `services.background`, the same reads on `ApiClient.background()`, whose failures stay silent unless the session ended (X2). The feed resyncs on every `hello`, retries a refused stream with backoff, and is open only while the page is visible.
 - **Deleted in Phase 6, do not restore:** `IndexedDbStore`, `adapters/sync/` (PeerJS pairing), `adapters/transport/`, `adapters/wallet/`, `EmailJsMailer`, `demoSeed`, the preset card tokens, the `VITE_TRANSPORT`/`VITE_DATASTORE`/`VITE_WALLET` flags, `isPrototype`, and the GitHub Pages workflow.
 
 Run it with `docker compose up` (`compose.dev.yml` for development, with mailpit). The `web` service sits behind a Compose profile until UI-8 (the SPA now builds, but is not yet the definition of finished). The local devbox workflow (real image via `docker compose up -d --wait`, Vite proxying `/api`, opt-in `dev:local`) is in `README.md` → "Running it".
@@ -131,7 +134,7 @@ Run it with `docker compose up` (`compose.dev.yml` for development, with mailpit
 
 - **Design system:** `packages/web/src/ui/theme/` — no monolith. Slices: `tokens.css` (design tokens: forest/sage/blush/cream/terra palette, Fraunces/DM Sans/DM Mono fonts, touch targets), `base.css` (reset, `.screen` shell, utilities, `bg-*` gradients, focus-visible ring, reduced-motion, `.card-hint`), `keyframes.css`. All imported once via `packages/web/src/ui/theme/index.css` in `main.tsx`. Do not restore the old `theme.css` / `styles.css` monoliths.
 - **Shared components:** `packages/web/src/ui/components/<Name>/` — one folder per component (`Name.tsx` + `Name.css` + `Name.test.tsx`). Components: Logo, Heading, Button, Field, CupStamps, LoyaltyCard, Qr, Overlay, Toast, Slider, Sheet (+MenuRow +RecoveryLine), ContextBanner. (`WalletButton` went with the wallet seam in UI-0; `PinPad` went with the PIN in UI-2.) No business logic in components.
-- **Structure:** `packages/web/src/ui/app/` — `LogoGestures` (logo tap/long-press handlers; replaces the old Shell), `AuthContext`, `EntryResolver`, `routes.ts`, `session.ts`. `packages/web/src/ui/screens/<area>/<Screen>/` — folder-per-screen (`Screen.tsx` + `Screen.css` + `Screen.test.tsx`); screen-scoped parts live in `_parts/` beside the screen. `packages/web/src/ui/common/` — ServicesContext, QrDisplay, QrScanner, PrivacyNotice, usePager. (`PairingContext`, `PairDevices` and `storageSnapshot` went with the pairing layer in UI-0; UI-5 adds whatever owns the SSE connection.)
+- **Structure:** `packages/web/src/ui/app/` — `LogoGestures` (logo tap/long-press handlers; replaces the old Shell), `AuthContext`, `EntryResolver`, `routes.ts`, `session.ts`. `packages/web/src/ui/screens/<area>/<Screen>/` — folder-per-screen (`Screen.tsx` + `Screen.css` + `Screen.test.tsx`); screen-scoped parts live in `_parts/` beside the screen. `packages/web/src/ui/common/` — ServicesContext, QrDisplay, QrScanner, PrivacyNotice, usePager, failure, useRetryCountdown, useChanges, useQuietRetry. (`PairingContext`, `PairDevices` and `storageSnapshot` went with the pairing layer in UI-0; UI-5's `useChanges` owns the SSE connection, per screen.)
 - **`AuthContext`** (`packages/web/src/ui/app/AuthContext.tsx`) manages the staff/admin session: `loginWithPassword` (first sign-in), `logout` (also calls `POST /auth/logout`), a boot-time reconcile against `GET /auth/session` (UI-3 — the client no longer compares epochs), and the remembered `lastUsername` for form prefill. *(`unlock` and the inactivity lock were deleted in UI-2.)* Replaces the old `SessionContext`. Guards use `useAuth` inside each screen — no `RequireAuth` wrapper.
 - **Navigation:** no home dashboard. Recognized customer → `/card/:token` (hub). Unrecognized → `/welcome`. Signed-in staff → `/staff`; signed-in admin → `/admin` (home is **role-aware** in `EntryResolver`). Entry resolved by `EntryResolver` at `/`. Logo gestures (`LogoGestures`): **tap → home**; long-press (≥600ms) → staff/admin sign-in — the only two gestures, now that UI-0 deleted the hidden `DevTrigger` and the panel behind it. Visually-hidden keyboard path to sign-in. **No global "Staff sign-in" subtitle** in the layout.
 - **Staff/admin auth:** accounts carry **name + username + password** (the PIN, `Unlock` and the idle re-auth were deleted in UI-2). Sign-in is **username/password** (`Login`); "Remember this device" keeps the login for 30 days, until sign-out. A non-remembered device prefills the last username. `name` is the display/attribution label (staff panel "on shift", admin activity log); it falls back to `username` when absent.
